@@ -1,0 +1,3 @@
+administer client side media:
+  title: 'Administer client-side media'
+  description: 'Change the site-wide image processing defaults. Per-field settings follow the field UI permissions.'

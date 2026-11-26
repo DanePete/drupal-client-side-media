@@ -1,0 +1,20 @@
+<?php
+
+/**
+ * @file
+ * Install, update and uninstall functions for Client-side media.
+ */
+
+declare(strict_types=1);
+
+use Drupal\client_side_media\Plugin\Validation\Constraint\ClientSideMediaGuardConstraintValidator;
+
+/**
+ * Implements hook_uninstall().
+ *
+ * Procedural, as core still requires for install-time hooks: no core module
+ * implements hook_uninstall() in a hook class.
+ */
+function client_side_media_uninstall(bool $is_syncing): void {
+  \Drupal::state()->delete(ClientSideMediaGuardConstraintValidator::UNREMOVED_STATE);
+}

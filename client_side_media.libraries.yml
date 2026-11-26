@@ -1,0 +1,40 @@
+processor:
+  js:
+    js/csm.core.js: {}
+    js/csm.heif.js: {}
+    js/csm.avif.js: {}
+    js/csm.pipeline.js: {}
+  dependencies:
+    - core/drupal
+
+widget:
+  js:
+    js/client_side_media.js: {}
+  css:
+    component:
+      css/client_side_media.css: {}
+  dependencies:
+    - core/drupal
+    - core/drupal.announce
+    - core/once
+    - client_side_media/processor
+
+settings:
+  js:
+    js/settings.js: {}
+  css:
+    component:
+      css/client_side_media.css: {}
+  dependencies:
+    - core/drupal
+    - core/once
+    - client_side_media/processor
+
+editor:
+  js:
+    js/editor.js: {}
+  dependencies:
+    - core/drupal
+    - core/drupalSettings
+    - core/drupal.announce
+    - client_side_media/processor

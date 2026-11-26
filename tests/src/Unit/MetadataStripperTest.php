@@ -1,0 +1,449 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Drupal\Tests\client_side_media\Unit;
+
+use Drupal\client_side_media\Metadata\MetadataReport;
+use Drupal\client_side_media\Metadata\MetadataStripper;
+use Drupal\Tests\client_side_media\TestImages;
+use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+
+/**
+ * Tests lossless metadata removal from JPEG, PNG and WebP.
+ */
+#[CoversClass(MetadataStripper::class)]
+#[CoversClass(MetadataReport::class)]
+#[Group('client_side_media')]
+#[RequiresPhpExtension('gd')]
+final class MetadataStripperTest extends UnitTestCase {
+
+  /**
+   * The stripper under test.
+   */
+  private MetadataStripper $stripper;
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function setUp(): void {
+    parent::setUp();
+    $this->stripper = new MetadataStripper();
+  }
+
+  /**
+   * Format detection reads bytes, not names.
+   */
+  public function testDetectFormat(): void {
+    $this->assertSame('jpeg', MetadataStripper::detectFormat(TestImages::jpeg(8, 8)));
+    $this->assertSame('png', MetadataStripper::detectFormat(TestImages::png(8, 8)));
+    $this->assertSame('webp', MetadataStripper::detectFormat(TestImages::webp(8, 8)));
+    $this->assertSame('gif', MetadataStripper::detectFormat(TestImages::animatedGif(8, 8)));
+    $this->assertSame('heif', MetadataStripper::detectFormat(TestImages::heicGrid()));
+    $this->assertNull(MetadataStripper::detectFormat('%PDF-1.7 not an image'));
+    $this->assertNull(MetadataStripper::detectFormat(''));
+  }
+
+  /**
+   * A phone JPEG reports everything it carries.
+   */
+  public function testInspectPhoneJpeg(): void {
+    $report = $this->stripper->inspect(TestImages::phoneJpeg(64, 48, 6));
+    $this->assertSame('jpeg', $report->format);
+    $this->assertTrue($report->wellFormed);
+    $this->assertSame(6, $report->orientation);
+    $this->assertTrue($report->hasLocation());
+    $this->assertTrue($report->canStripLosslessly());
+    $kinds = [
+      MetadataReport::EXIF,
+      MetadataReport::THUMBNAIL,
+      MetadataReport::XMP,
+      MetadataReport::IPTC,
+      MetadataReport::COMMENT,
+      MetadataReport::EXTRA_IMAGES,
+    ];
+    foreach ($kinds as $kind) {
+      $this->assertContains($kind, $report->found, $kind);
+    }
+  }
+
+  /**
+   * Stripping a JPEG removes metadata and copies the picture byte for byte.
+   */
+  public function testStripJpegKeepsPictureBytes(): void {
+    $plain = TestImages::jpeg(64, 48);
+    $phone = TestImages::phoneJpeg(64, 48);
+    $clean = $this->stripper->strip($phone);
+    $this->assertNotNull($clean);
+    $this->assertLessThan(strlen($phone), strlen($clean));
+
+    $report = $this->stripper->inspect($clean);
+    $this->assertTrue($report->wellFormed);
+    $this->assertSame([], $report->found);
+    $this->assertSame(1, $report->orientation);
+    $this->assertStringNotContainsString('Acme', $clean);
+    $this->assertStringNotContainsString('Northwind', $clean);
+    // The ICC profile is kept: it is color, not metadata.
+    $this->assertStringContainsString("ICC_PROFILE\x00", $clean);
+    // Everything from the first scan to the end of the image is untouched,
+    // and nothing follows the end of the image.
+    $this->assertSame(substr($plain, (int) strpos($plain, "\xFF\xDA")), substr($clean, (int) strpos($clean, "\xFF\xDA")));
+    $this->assertStringEndsWith("\xFF\xD9", $clean);
+    // GD can still read it.
+    $this->assertNotFalse(imagecreatefromstring($clean));
+  }
+
+  /**
+   * A kept orientation is written as a tag on its own.
+   */
+  public function testStripJpegKeepsOrientationOnly(): void {
+    $clean = $this->stripper->strip(TestImages::phoneJpeg(32, 16, 5), 5);
+    $this->assertNotNull($clean);
+    $report = $this->stripper->inspect($clean);
+    $this->assertSame(5, $report->orientation);
+    // An EXIF block holding only the orientation is not reported as metadata.
+    $this->assertSame([], $report->found);
+    $this->assertStringContainsString(MetadataStripper::orientationSegment(5), $clean);
+    $this->assertNotFalse(imagecreatefromstring($clean));
+  }
+
+  /**
+   * Orientation is read in both byte orders.
+   */
+  #[DataProvider('providerByteOrders')]
+  public function testOrientationByteOrders(bool $little_endian): void {
+    $jpeg = TestImages::withSegments(TestImages::jpeg(8, 8), [TestImages::exifSegment(TestImages::exif(8, TRUE, FALSE, $little_endian))]);
+    $report = $this->stripper->inspect($jpeg);
+    $this->assertSame(8, $report->orientation);
+    $this->assertTrue($report->hasLocation());
+  }
+
+  /**
+   * Byte orders.
+   *
+   * @return array<string, array{bool}>
+   *   Cases.
+   */
+  public static function providerByteOrders(): array {
+    return ['Motorola' => [FALSE], 'Intel' => [TRUE]];
+  }
+
+  /**
+   * A GPS IFD without coordinates is EXIF, not location.
+   */
+  public function testGpsWithoutCoordinatesIsNotLocation(): void {
+    $jpeg = TestImages::withSegments(TestImages::jpeg(8, 8), [TestImages::exifSegment(TestImages::exif(1, FALSE))]);
+    $report = $this->stripper->inspect($jpeg);
+    $this->assertContains(MetadataReport::EXIF, $report->found);
+    $this->assertFalse($report->hasLocation());
+  }
+
+  /**
+   * PNG text, EXIF, XMP and time chunks are removed; the picture is not.
+   */
+  public function testStripPng(): void {
+    foreach ([FALSE, TRUE] as $alpha) {
+      $plain = TestImages::png(40, 30, $alpha);
+      $phone = TestImages::phonePng(40, 30, $alpha);
+      $report = $this->stripper->inspect($phone);
+      $this->assertTrue($report->hasLocation());
+      $this->assertContains(MetadataReport::TEXT, $report->found);
+      $this->assertContains(MetadataReport::XMP, $report->found);
+
+      $clean = $this->stripper->strip($phone);
+      $this->assertSame($plain, $clean, 'Removing the added chunks gives back the original PNG exactly.');
+    }
+  }
+
+  /**
+   * WebP EXIF and XMP chunks are removed and the flags cleared.
+   */
+  public function testStripWebp(): void {
+    $phone = TestImages::phoneWebp(40, 30);
+    $report = $this->stripper->inspect($phone);
+    $this->assertTrue($report->hasLocation());
+    $this->assertContains(MetadataReport::XMP, $report->found);
+
+    $clean = $this->stripper->strip($phone);
+    $this->assertNotNull($clean);
+    $this->assertSame([], $this->stripper->inspect($clean)->found);
+    $riff = unpack('V', $clean, 4);
+    $this->assertIsArray($riff);
+    $this->assertSame(strlen($clean) - 8, $riff[1]);
+    $vp8x = strpos($clean, 'VP8X');
+    $this->assertNotFalse($vp8x);
+    $this->assertSame(0, ord($clean[$vp8x + 8]) & 0x0C);
+    $this->assertNotFalse(imagecreatefromstring($clean));
+  }
+
+  /**
+   * PNG and WebP keep their orientation as a minimal tag.
+   */
+  public function testStripPngAndWebpKeepOrientation(): void {
+    $png = $this->stripper->strip(TestImages::phonePng(40, 30, FALSE, 6), 6);
+    $this->assertNotNull($png);
+    $report = $this->stripper->inspect($png);
+    $this->assertSame(6, $report->orientation);
+    $this->assertSame([], $report->found, 'An orientation-only eXIf chunk is not metadata.');
+    $this->assertStringContainsString(TestImages::pngChunk('eXIf', MetadataStripper::orientationTiff(6)), $png);
+    // It sits straight after IHDR, where decoders look for it.
+    $this->assertSame(33, strpos($png, 'eXIf') - 4);
+    $this->assertNotFalse(imagecreatefromstring($png));
+
+    $webp = $this->stripper->strip(TestImages::phoneWebp(40, 30, 6), 6);
+    $this->assertNotNull($webp);
+    $report = $this->stripper->inspect($webp);
+    $this->assertSame(6, $report->orientation);
+    $this->assertSame([], $report->found);
+    $vp8x = (int) strpos($webp, 'VP8X');
+    $this->assertSame(0x08, ord($webp[$vp8x + 8]) & 0x0C, 'The EXIF flag is set, the XMP flag cleared.');
+    $this->assertNotFalse(imagecreatefromstring($webp));
+
+    // Cleaning a cleaned file changes nothing.
+    $this->assertSame($png, $this->stripper->strip($png, 6));
+    $this->assertSame($webp, $this->stripper->strip($webp, 6));
+  }
+
+  /**
+   * Location-only removal keeps creator and rights data.
+   */
+  public function testStripLocationOnly(): void {
+    $phone = TestImages::phoneJpeg(64, 48, 6);
+    $clean = $this->stripper->strip($phone, 6, TRUE);
+    $this->assertNotNull($clean);
+    $report = $this->stripper->inspect($clean);
+    $this->assertFalse($report->hasLocation());
+    $this->assertSame(6, $report->orientation);
+    $this->assertContains(MetadataReport::EXIF, $report->found);
+    $this->assertContains(MetadataReport::IPTC, $report->found);
+    $this->assertNotContains(MetadataReport::EXTRA_IMAGES, $report->found);
+    $this->assertStringContainsString('Acme Cam 1', $clean, 'The camera make is kept.');
+    $this->assertStringContainsString('Acme Newsroom.', $clean, 'The IPTC byline is kept.');
+    $this->assertStringNotContainsString('GPSLatitude', $clean, 'XMP with a location is dropped.');
+
+    $png = $this->stripper->strip(TestImages::phonePng(16, 16), 1, TRUE);
+    $this->assertNotNull($png);
+    $this->assertFalse($this->stripper->inspect($png)->hasLocation());
+    $this->assertStringContainsString('Acme Studio', $png);
+  }
+
+  /**
+   * Cleaning is checked with readers other than the module's own.
+   *
+   * PHP's EXIF reader, and the plain bytes of every marker the fixtures
+   * carry: if the module's walker and its reader shared a blind spot, this
+   * would still fail.
+   */
+  #[RequiresPhpExtension('exif')]
+  public function testIndependentCrossCheck(): void {
+    $phone = TestImages::phoneJpeg(64, 48, 6);
+    $before = $this->readExif($phone);
+    $this->assertIsArray($before);
+    $this->assertArrayHasKey('GPSLatitude', $before, 'The fixture is read as having GPS.');
+
+    $cleaned = [
+      'jpeg' => $this->stripper->strip($phone, 6),
+      'png' => $this->stripper->strip(TestImages::phonePng(16, 16)),
+      'webp' => $this->stripper->strip(TestImages::phoneWebp(16, 16)),
+    ];
+    foreach ($cleaned as $format => $clean) {
+      $this->assertIsString($clean, $format);
+      foreach (['Acme', 'Northwind', 'GPS', 'http://ns.adobe.com/', 'Photoshop 3.0', 'tEXt', 'iTXt', 'tIME', 'XMP '] as $marker) {
+        $this->assertStringNotContainsString($marker, $clean, "$format: $marker");
+      }
+    }
+    $after = $this->readExif((string) $cleaned['jpeg']);
+    $this->assertIsArray($after);
+    $this->assertArrayNotHasKey('GPSLatitude', $after);
+    $this->assertArrayNotHasKey('Make', $after);
+    $this->assertSame(6, $after['Orientation'] ?? NULL, 'Only the orientation is left.');
+  }
+
+  /**
+   * Reads EXIF with PHP's own reader.
+   *
+   * @return array<string, mixed>|false
+   *   What exif_read_data() returns.
+   */
+  private function readExif(string $jpeg): array|false {
+    $path = (string) tempnam(sys_get_temp_dir(), 'csm');
+    file_put_contents($path, $jpeg);
+    try {
+      return @exif_read_data($path);
+    }
+    finally {
+      unlink($path);
+    }
+  }
+
+  /**
+   * A file cut short after its header is still cleaned.
+   *
+   * Everything that can hold metadata comes first, so the walked part is
+   * cleaned and the rest kept as it is. Measured on a phone photo with its
+   * end-of-image marker, or its last kilobyte, missing: core, GD and browsers
+   * still show such files, and before this they were stored with GPS.
+   */
+  #[DataProvider('providerCutShort')]
+  public function testCutShortIsCleaned(string $bytes, bool $decodes): void {
+    $report = $this->stripper->inspect($bytes);
+    $this->assertFalse($report->wellFormed);
+    $this->assertTrue($report->headerComplete);
+    $this->assertFalse($report->needsReencode());
+    $this->assertTrue($report->canStripLosslessly());
+    $clean = $this->stripper->strip($bytes);
+    $this->assertNotNull($clean);
+    foreach (['Acme', 'Northwind', 'GPS', 'Exif'] as $marker) {
+      $this->assertStringNotContainsString($marker, $clean, $marker);
+    }
+    if ($decodes) {
+      $this->assertNotFalse(@getimagesizefromstring($clean));
+    }
+  }
+
+  /**
+   * Files cut short or damaged after their header.
+   *
+   * @return array<string, array{string, bool}>
+   *   Cases: the file, and whether it still decodes.
+   */
+  public static function providerCutShort(): array {
+    // The phone fixture ends with a 10-byte trailer image after its EOI.
+    $jpeg = substr(TestImages::phoneJpeg(640, 480), 0, -10);
+    $png = TestImages::phonePng(16, 16);
+    $webp = TestImages::phoneWebp(16, 16);
+    $idat = (int) strpos($png, 'IDAT') - 4;
+    return [
+      'jpeg without its end-of-image marker' => [substr($jpeg, 0, -2), TRUE],
+      'jpeg missing its last kilobyte' => [substr($jpeg, 0, -1024), TRUE],
+      'jpeg truncated in the scan' => [substr($jpeg, 0, (int) strrpos($jpeg, "\xFF\xDA") + 30), TRUE],
+      'jpeg with garbage after the scan' => [substr($jpeg, 0, -2) . "\xFF\xD0\x00garbage", TRUE],
+      'png without IEND' => [substr($png, 0, -12), FALSE],
+      'png with a fragment instead of IEND' => [substr($png, 0, -6), FALSE],
+      'png with a bogus IDAT length' => [
+        substr($png, 0, $idat) . pack('N', 0x7FFFFFF0) . substr($png, $idat + 4),
+        FALSE,
+      ],
+      'webp chunk overruns' => [substr($webp, 0, 12) . 'VP8X' . pack('V', 1000000) . 'x', FALSE],
+    ];
+  }
+
+  /**
+   * A file whose metadata section cannot be walked is never "cleaned".
+   *
+   * The stripper refuses it, and for JPEG, PNG and WebP the report asks for
+   * a re-encode instead, so nothing is accepted silently with GPS in it.
+   */
+  #[DataProvider('providerNotWalkable')]
+  public function testNotWalkable(string $bytes, bool $needs_reencode): void {
+    $report = $this->stripper->inspect($bytes);
+    $this->assertFalse($report->canStripLosslessly());
+    $this->assertSame($needs_reencode, $report->needsReencode());
+    $this->assertNull($this->stripper->strip($bytes));
+  }
+
+  /**
+   * Files whose metadata section cannot be walked.
+   *
+   * @return array<string, array{string, bool}>
+   *   Cases: the file, and whether a re-encode is asked for.
+   */
+  public static function providerNotWalkable(): array {
+    $jpeg = TestImages::phoneJpeg(16, 16);
+    // No embedded thumbnail, so the last end-of-image marker is the image's.
+    $plain = TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::exifSegment(TestImages::exif())]);
+    $png = TestImages::phonePng(16, 16);
+    $webp = TestImages::phoneWebp(16, 16);
+    $idat = (int) strpos($png, 'IDAT') - 4;
+    $vp8 = (int) strpos($webp, 'VP8 ');
+    return [
+      'jpeg truncated in a segment' => [substr($jpeg, 0, 40), TRUE],
+      'jpeg segment length overruns' => ["\xFF\xD8\xFF\xE1\xFF\xFFExif", TRUE],
+      'jpeg segment length below two' => ["\xFF\xD8\xFF\xE1\x00\x01", TRUE],
+      'jpeg garbage between segments' => ["\xFF\xD8\xFF\xE0\x00\x04ab\x00\x00\x00", TRUE],
+      'jpeg padding before SOF' => [substr($jpeg, 0, 20) . "\x00\x00" . substr($jpeg, 20), TRUE],
+      'jpeg damaged after the scan, with EXIF beyond' => [
+        substr($plain, 0, (int) strrpos($plain, "\xFF\xD9")) . "\xFF\xC4\xFF\xFF" . TestImages::exifSegment(TestImages::exif()),
+        TRUE,
+      ],
+      'png bogus IDAT length hiding a text chunk' => [
+        substr($png, 0, $idat) . pack('N', 0x7FFFFFF0) . substr($png, $idat + 4, -12) . TestImages::pngChunk('tEXt', "GPS\x00here") . substr($png, -12),
+        TRUE,
+      ],
+      'webp bitstream overrun hiding EXIF' => [
+        substr($webp, 0, $vp8 + 4) . pack('V', 0x7FFFFFF0) . substr($webp, $vp8 + 8),
+        TRUE,
+      ],
+      'gif' => [TestImages::animatedGif(8, 8), FALSE],
+      'heic' => [TestImages::heicGrid(), FALSE],
+      'text' => ['hello', FALSE],
+    ];
+  }
+
+  /**
+   * Metadata is carried into a re-encoded JPEG with the orientation reset.
+   */
+  public function testCopyJpegMetadata(): void {
+    $phone = TestImages::withSegments(TestImages::jpeg(32, 16), [
+      TestImages::exifSegment(TestImages::exif(6, TRUE)),
+      TestImages::xmpSegment(FALSE, 6),
+      TestImages::iptcSegment(),
+    ]);
+    $encoded = TestImages::jpeg(16, 32);
+    $copied = MetadataStripper::copyJpegMetadata($phone, $encoded);
+    $report = $this->stripper->inspect($copied);
+    $this->assertSame(1, $report->orientation);
+    $this->assertContains(MetadataReport::EXIF, $report->found);
+    $this->assertContains(MetadataReport::XMP, $report->found);
+    $this->assertContains(MetadataReport::IPTC, $report->found);
+    $this->assertStringContainsString('tiff:Orientation="1"', $copied);
+    $this->assertStringNotContainsString('tiff:Orientation="6"', $copied);
+    $this->assertNotFalse(imagecreatefromstring($copied));
+
+    // An orientation the toolkit could not apply is declared instead.
+    $this->assertSame(7, $this->stripper->inspect(MetadataStripper::copyJpegMetadata($phone, $encoded, 7))->orientation);
+    // Nothing to copy, or not a JPEG: unchanged.
+    $this->assertSame($encoded, MetadataStripper::copyJpegMetadata(TestImages::jpeg(8, 8), $encoded));
+    $this->assertSame($encoded, MetadataStripper::copyJpegMetadata(TestImages::png(8, 8), $encoded));
+  }
+
+  /**
+   * EXIF with absurd IFD counts and offsets is read safely.
+   */
+  public function testHostileExif(): void {
+    $tiffs = [
+      "MM\x00\x2A" . pack('N', 8) . pack('n', 0xFFFF),
+      "MM\x00\x2A" . pack('N', 0xFFFFFFF0),
+      "MM\x00\x2A" . pack('N', 8) . pack('n', 1) . pack('nnN', 0x8825, 4, 1) . pack('N', 0xFFFFFF00) . pack('N', 0),
+      "II\x2B\x00" . pack('V', 8),
+      'MM',
+    ];
+    foreach ($tiffs as $index => $tiff) {
+      $jpeg = TestImages::withSegments(TestImages::jpeg(8, 8), [TestImages::exifSegment($tiff)]);
+      $report = $this->stripper->inspect($jpeg);
+      $this->assertTrue($report->wellFormed, "Case $index");
+      $this->assertSame(1, $report->orientation, "Case $index");
+      $clean = $this->stripper->strip($jpeg);
+      $this->assertNotNull($clean, "Case $index");
+      $this->assertStringNotContainsString('Exif', $clean, "Case $index");
+    }
+  }
+
+  /**
+   * A large JPEG is processed in linear time.
+   */
+  public function testLargeJpegIsFast(): void {
+    $jpeg = TestImages::phoneJpeg(3000, 2000, 1, 95);
+    $start = hrtime(TRUE);
+    $clean = $this->stripper->strip($jpeg);
+    $ms = (hrtime(TRUE) - $start) / 1e6;
+    $this->assertNotNull($clean);
+    // Typically about 15 ms for a 2-3 MB file; the bound allows slow CI.
+    $this->assertLessThan(1000, $ms);
+  }
+
+}

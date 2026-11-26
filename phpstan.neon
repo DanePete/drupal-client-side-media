@@ -1,0 +1,14 @@
+parameters:
+  level: 8
+  # Analyse against every supported PHP version, not just the one running.
+  phpVersion:
+    min: 80300
+    max: 80599
+  fileExtensions:
+    - php
+    - module
+    - inc
+    - install
+    - theme
+    - profile
+  reportUnmatchedIgnoredErrors: false

@@ -1,0 +1,491 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Drupal\Tests\client_side_media;
+
+/**
+ * Builds test images at test time.
+ *
+ * Pixels come from GD; metadata blocks are built here byte by byte, with
+ * made-up values (a camera called "Acme Cam 1", coordinates at 0.5, 0.5), so
+ * no real photo or real location is ever part of the test suite.
+ */
+final class TestImages {
+
+  /**
+   * Made-up GPS coordinates, in degrees, used in every fixture.
+   */
+  public const LATITUDE = 0.5;
+  public const LONGITUDE = 0.5;
+
+  /**
+   * Draws a test picture: four colored quadrants and a gradient band.
+   *
+   * The quadrants make orientation testable (red is top left once upright),
+   * and the gradient keeps JPEG sizes realistic.
+   */
+  public static function canvas(int $width, int $height, bool $alpha = FALSE): \GdImage {
+    $image = imagecreatetruecolor(max(1, $width), max(1, $height));
+    assert($image instanceof \GdImage);
+    if ($alpha) {
+      imagealphablending($image, FALSE);
+      imagesavealpha($image, TRUE);
+      imagefill($image, 0, 0, (int) imagecolorallocatealpha($image, 0, 0, 0, 127));
+    }
+    $colors = [
+      [220, 30, 30],
+      [30, 160, 40],
+      [30, 60, 200],
+      [240, 200, 30],
+    ];
+    $half_w = intdiv($width, 2);
+    $half_h = intdiv($height, 2);
+    foreach ($colors as $i => [$r, $g, $b]) {
+      $x = ($i % 2) * $half_w;
+      $y = intdiv($i, 2) * $half_h;
+      $color = $alpha ? imagecolorallocatealpha($image, $r, $g, $b, $i === 3 ? 127 : 0) : imagecolorallocate($image, $r, $g, $b);
+      imagefilledrectangle($image, $x, $y, $x + $half_w - 1, $y + $half_h - 1, (int) $color);
+    }
+    // A noisy band, so the encoder has detail to keep.
+    $band_top = intdiv($height, 2) - max(1, intdiv($height, 20));
+    $band_bottom = intdiv($height, 2) + max(1, intdiv($height, 20));
+    mt_srand(42);
+    for ($y = $band_top; $y < $band_bottom; $y += 2) {
+      for ($x = 0; $x < $width; $x += 2) {
+        $shade = ($x * 255) / max(1, $width - 1);
+        $noise = mt_rand(-24, 24);
+        imagefilledrectangle($image, $x, $y, $x + 1, $y + 1, (int) imagecolorallocate($image, (int) max(0, min(255, $shade + $noise)), (int) max(0, min(255, 128 + $noise)), (int) max(0, min(255, 255 - $shade))));
+      }
+    }
+    return $image;
+  }
+
+  /**
+   * A photo-sized measurement sample, as a JPEG at quality 92.
+   *
+   * Synthetic and deterministic, so the byte and fidelity figures in the
+   * reports can be regenerated anywhere: 'detailed' is fine random texture
+   * over the four quadrants, the hard case for an encoder; 'smooth' is a
+   * radial gradient, where banding shows first.
+   *
+   * @param string $kind
+   *   The kind: 'detailed' or 'smooth'.
+   * @param int $width
+   *   The width.
+   * @param int $height
+   *   The height.
+   */
+  public static function sample(string $kind, int $width = 4032, int $height = 3024): string {
+    mt_srand(7);
+    if ($kind === 'detailed') {
+      // Hard edges at every scale over the quadrants and their gradient band:
+      // overlapping shapes from the size of a leaf to the size of a car.
+      $image = self::canvas($width, $height);
+      for ($i = 0; $i < 3000; $i++) {
+        $size = (int) (4 + 400 * (mt_rand(0, 1000) / 1000) ** 3);
+        $color = (int) imagecolorallocate($image, mt_rand(0, 255), mt_rand(0, 255), mt_rand(0, 255));
+        $x = mt_rand(0, $width - 1);
+        $y = mt_rand(0, $height - 1);
+        if ($i % 2) {
+          imagefilledellipse($image, $x, $y, $size, (int) ($size * 0.7), $color);
+        }
+        else {
+          imagefilledrectangle($image, $x, $y, $x + $size, $y + intdiv($size, 3), $color);
+        }
+      }
+    }
+    elseif ($kind === 'noise') {
+      // Random 2 x 2 blocks at a quarter of the size, scaled up smoothly: a
+      // stress case with no structure an encoder can use.
+      $small = self::canvas(intdiv($width, 4), intdiv($height, 4));
+      for ($y = 0; $y < intdiv($height, 4); $y += 2) {
+        for ($x = 0; $x < intdiv($width, 4); $x += 2) {
+          $rgb = imagecolorat($small, $x, $y);
+          $noise = mt_rand(-40, 40);
+          $color = (int) imagecolorallocate($small, max(0, min(255, (($rgb >> 16) & 255) + $noise)), max(0, min(255, (($rgb >> 8) & 255) + mt_rand(-40, 40))), max(0, min(255, ($rgb & 255) - $noise)));
+          imagefilledrectangle($small, $x, $y, $x + 1, $y + 1, $color);
+        }
+      }
+      $image = imagescale($small, $width, $height, IMG_BICUBIC);
+      assert($image instanceof \GdImage);
+    }
+    else {
+      $image = imagecreatetruecolor(max(1, $width), max(1, $height));
+      assert($image instanceof \GdImage);
+      $steps = 400;
+      $radius = (int) ceil(hypot($width, $height));
+      for ($i = 0; $i < $steps; $i++) {
+        $t = $i / ($steps - 1);
+        $color = (int) imagecolorallocate($image, (int) (30 + 200 * $t), (int) (60 + 120 * $t), (int) (200 - 150 * $t));
+        $r = (int) ($radius * (1 - $t));
+        imagefilledellipse($image, intdiv($width, 3), intdiv($height, 3), max(1, $r), max(1, $r), $color);
+      }
+    }
+    ob_start();
+    imagejpeg($image, NULL, 92);
+    return (string) ob_get_clean();
+  }
+
+  /**
+   * A baseline JPEG from GD.
+   */
+  public static function jpeg(int $width, int $height, int $quality = 92): string {
+    ob_start();
+    imagejpeg(self::canvas($width, $height), NULL, $quality);
+    return (string) ob_get_clean();
+  }
+
+  /**
+   * A PNG from GD.
+   */
+  public static function png(int $width, int $height, bool $alpha = FALSE): string {
+    ob_start();
+    imagepng(self::canvas($width, $height, $alpha));
+    return (string) ob_get_clean();
+  }
+
+  /**
+   * A lossy WebP from GD.
+   */
+  public static function webp(int $width, int $height): string {
+    ob_start();
+    imagewebp(self::canvas($width, $height), NULL, 80);
+    return (string) ob_get_clean();
+  }
+
+  /**
+   * A two-frame animated GIF: GD's single frame, repeated.
+   */
+  public static function animatedGif(int $width, int $height): string {
+    $image = imagecreate(max(1, $width), max(1, $height));
+    assert($image instanceof \GdImage);
+    imagecolorallocate($image, 200, 40, 40);
+    imagefilledrectangle($image, 0, 0, intdiv($width, 2), $height - 1, (int) imagecolorallocate($image, 40, 40, 200));
+    ob_start();
+    imagegif($image);
+    $gif = (string) ob_get_clean();
+    $pos = 13;
+    if (ord($gif[10]) & 0x80) {
+      $pos += 3 * (2 ** ((ord($gif[10]) & 0x07) + 1));
+    }
+    // Skip extensions to the image descriptor.
+    while ($gif[$pos] === "\x21") {
+      $pos += 2;
+      while (ord($gif[$pos]) !== 0) {
+        $pos += ord($gif[$pos]) + 1;
+      }
+      $pos++;
+    }
+    $start = $pos;
+    $end = strrpos($gif, "\x3B");
+    $frame = substr($gif, $start, (int) $end - $start);
+    $delay = "\x21\xF9\x04\x00\x0A\x00\x00\x00";
+    $loop = "\x21\xFF\x0B" . 'NETSCAPE2.0' . "\x03\x01\x00\x00\x00";
+    return substr($gif, 0, $start) . $loop . $delay . $frame . $delay . $frame . "\x3B";
+  }
+
+  /**
+   * TIFF-structured EXIF: camera make, orientation, optional GPS and thumbnail.
+   *
+   * @param int $orientation
+   *   The orientation tag value, 1 to 8.
+   * @param bool $gps
+   *   Whether to include a GPS IFD with latitude and longitude.
+   * @param bool $thumbnail
+   *   Whether to include an IFD1 thumbnail.
+   * @param bool $little_endian
+   *   Whether to write Intel ('II') byte order.
+   */
+  public static function exif(int $orientation = 1, bool $gps = TRUE, bool $thumbnail = FALSE, bool $little_endian = FALSE): string {
+    $u16 = static fn(int $v): string => pack($little_endian ? 'v' : 'n', $v);
+    $u32 = static fn(int $v): string => pack($little_endian ? 'V' : 'N', $v);
+    $entry = static fn(int $tag, int $type, int $count, string $value): string => $u16($tag) . $u16($type) . $u32($count) . str_pad($value, 4, "\x00");
+
+    $make = "Acme Cam 1\x00";
+    $ifd0_count = 2 + ($gps ? 1 : 0);
+    $ifd0_size = 2 + $ifd0_count * 12 + 4;
+    $make_at = 8 + $ifd0_size;
+    $gps_at = $make_at + strlen($make);
+    $gps_count = 5;
+    $gps_size = 2 + $gps_count * 12 + 4;
+    $rationals_at = $gps_at + $gps_size;
+    $after_gps = $gps ? $rationals_at + 48 : $gps_at;
+
+    $thumb = $thumbnail ? self::jpeg(16, 12, 50) : '';
+    $ifd1_at = $after_gps;
+    $ifd1_size = 2 + 2 * 12 + 4;
+    $thumb_at = $ifd1_at + $ifd1_size;
+
+    $ifd0 = $u16($ifd0_count)
+      . $entry(0x010F, 2, strlen($make), $u32($make_at))
+      . $entry(0x0112, 3, 1, $u16($orientation))
+      . ($gps ? $entry(0x8825, 4, 1, $u32($gps_at)) : '')
+      . $u32($thumbnail ? $ifd1_at : 0);
+
+    $data = $make;
+    if ($gps) {
+      $rational = static fn(float $degrees): string => $u32((int) $degrees) . $u32(1) . $u32((int) round(($degrees - (int) $degrees) * 60)) . $u32(1) . $u32(0) . $u32(1);
+      $data .= $u16($gps_count)
+        . $entry(0x0000, 1, 4, "\x02\x03\x00\x00")
+        . $entry(0x0001, 2, 2, "N\x00")
+        . $entry(0x0002, 5, 3, $u32($rationals_at))
+        . $entry(0x0003, 2, 2, "E\x00")
+        . $entry(0x0004, 5, 3, $u32($rationals_at + 24))
+        . $u32(0)
+        . $rational(self::LATITUDE)
+        . $rational(self::LONGITUDE);
+    }
+    if ($thumbnail) {
+      $data .= $u16(2)
+        . $entry(0x0201, 4, 1, $u32($thumb_at))
+        . $entry(0x0202, 4, 1, $u32(strlen($thumb)))
+        . $u32(0)
+        . $thumb;
+    }
+    return ($little_endian ? "II\x2A\x00" : "MM\x00\x2A") . $u32(8) . $ifd0 . $data;
+  }
+
+  /**
+   * A JPEG segment.
+   */
+  public static function segment(int $marker, string $payload): string {
+    return "\xFF" . chr($marker) . pack('n', strlen($payload) + 2) . $payload;
+  }
+
+  /**
+   * An APP1 EXIF segment.
+   */
+  public static function exifSegment(string $tiff): string {
+    return self::segment(0xE1, "Exif\x00\x00" . $tiff);
+  }
+
+  /**
+   * An XMP packet, optionally with a location.
+   */
+  public static function xmp(bool $gps = TRUE, int $orientation = 0): string {
+    $location = $gps ? ' exif:GPSLatitude="0,30.0N" exif:GPSLongitude="0,30.0E"' : '';
+    $turn = $orientation ? ' tiff:Orientation="' . $orientation . '"' : '';
+    return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+      . '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"' . $location . $turn . '>'
+      . '<dc:creator>Northwind Photo Desk – ©</dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>';
+  }
+
+  /**
+   * An APP1 XMP segment.
+   */
+  public static function xmpSegment(bool $gps = TRUE, int $orientation = 0): string {
+    return self::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . self::xmp($gps, $orientation));
+  }
+
+  /**
+   * An APP13 Photoshop/IPTC segment with a made-up byline.
+   */
+  public static function iptcSegment(): string {
+    $iptc = "\x1C\x02\x50" . pack('n', 14) . 'Acme Newsroom.';
+    return self::segment(0xED, "Photoshop 3.0\x00" . '8BIM' . "\x04\x04\x00\x00" . pack('N', strlen($iptc)) . $iptc);
+  }
+
+  /**
+   * A fake but well-formed ICC profile segment, which must be kept.
+   */
+  public static function iccSegment(): string {
+    return self::segment(0xE2, "ICC_PROFILE\x00\x01\x01" . str_repeat("\x11", 64));
+  }
+
+  /**
+   * Inserts segments after a JPEG's SOI and JFIF header.
+   *
+   * @param string $jpeg
+   *   The JPEG.
+   * @param list<string> $segments
+   *   The segments.
+   */
+  public static function withSegments(string $jpeg, array $segments): string {
+    $at = 2;
+    if (substr($jpeg, 2, 2) === "\xFF\xE0") {
+      $at = 4 + (ord($jpeg[4]) << 8 | ord($jpeg[5]));
+    }
+    return substr($jpeg, 0, $at) . implode('', $segments) . substr($jpeg, $at);
+  }
+
+  /**
+   * A JPEG carrying everything a phone camera adds.
+   */
+  public static function phoneJpeg(int $width, int $height, int $orientation = 1, int $quality = 92): string {
+    return self::withSegments(self::jpeg($width, $height, $quality), [
+      self::exifSegment(self::exif($orientation, TRUE, TRUE)),
+      self::xmpSegment(TRUE),
+      self::iptcSegment(),
+      self::iccSegment(),
+      self::segment(0xFE, 'Made with Acme Cam 1'),
+    ]) . "\xFF\xD8\xFF\xE1\x00\x04ZZ\xFF\xD9";
+  }
+
+  /**
+   * A PNG chunk with its CRC.
+   */
+  public static function pngChunk(string $type, string $data): string {
+    return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+  }
+
+  /**
+   * Inserts chunks into a PNG before its first IDAT.
+   *
+   * @param string $png
+   *   The PNG.
+   * @param list<string> $chunks
+   *   Chunks from pngChunk().
+   */
+  public static function pngWithChunks(string $png, array $chunks): string {
+    $at = strpos($png, 'IDAT');
+    assert($at !== FALSE);
+    $at -= 4;
+    return substr($png, 0, $at) . implode('', $chunks) . substr($png, $at);
+  }
+
+  /**
+   * A PNG with text, EXIF (with GPS) and XMP chunks.
+   */
+  public static function phonePng(int $width, int $height, bool $alpha = FALSE, int $orientation = 1): string {
+    return self::pngWithChunks(self::png($width, $height, $alpha), [
+      self::pngChunk('tEXt', "Author\x00Acme Studio"),
+      self::pngChunk('eXIf', self::exif($orientation, TRUE)),
+      self::pngChunk('iTXt', "XML:com.adobe.xmp\x00\x00\x00\x00\x00" . self::xmp(TRUE)),
+      self::pngChunk('tIME', "\x07\xEA\x01\x01\x00\x00\x00"),
+    ]);
+  }
+
+  /**
+   * A WebP in the extended format, with EXIF (with GPS) and XMP chunks.
+   */
+  public static function phoneWebp(int $width, int $height, int $orientation = 1): string {
+    $simple = self::webp($width, $height);
+    $body = substr($simple, 12);
+    $chunk = static fn(string $type, string $data): string => $type . pack('V', strlen($data)) . $data . (strlen($data) % 2 ? "\x00" : '');
+    $w = $width - 1;
+    $h = $height - 1;
+    $vp8x = $chunk('VP8X', chr(0x08 | 0x04) . "\x00\x00\x00" . substr(pack('V', $w), 0, 3) . substr(pack('V', $h), 0, 3));
+    $extended = $vp8x . $body . $chunk('EXIF', self::exif($orientation, TRUE)) . $chunk('XMP ', self::xmp(TRUE));
+    return 'RIFF' . pack('V', 4 + strlen($extended)) . 'WEBP' . $extended;
+  }
+
+  /**
+   * A two-frame animated WebP, each frame GD's still picture.
+   */
+  public static function animatedWebp(int $width, int $height): string {
+    $bitstream = substr(self::webp($width, $height), 12);
+    $chunk = static fn(string $type, string $data): string => $type . pack('V', strlen($data)) . $data . (strlen($data) % 2 ? "\x00" : '');
+    $u24 = static fn(int $v): string => substr(pack('V', $v), 0, 3);
+    $vp8x = $chunk('VP8X', chr(0x02) . "\x00\x00\x00" . $u24($width - 1) . $u24($height - 1));
+    $anim = $chunk('ANIM', "\xFF\xFF\xFF\xFF" . pack('v', 0));
+    $frame = $chunk('ANMF', $u24(0) . $u24(0) . $u24($width - 1) . $u24($height - 1) . $u24(100) . "\x00" . $bitstream);
+    $extended = $vp8x . $anim . $frame . $frame;
+    return 'RIFF' . pack('V', 4 + strlen($extended)) . 'WEBP' . $extended;
+  }
+
+  /**
+   * A crafted HEIF container of the two shapes that stalled the old reader.
+   *
+   * 'iloc': items whose extent records take no bytes (all field sizes 0,
+   * which the format allows), each claiming 65,535 extents: 8 bytes of file
+   * bought 65,535 objects. 'iref': many reference boxes from the same item,
+   * which the old reader joined quadratically.
+   *
+   * @param string $shape
+   *   The shape: 'iloc' or 'iref'.
+   * @param int $count
+   *   Items for 'iloc', reference boxes for 'iref'.
+   */
+  public static function hostileHeif(string $shape, int $count): string {
+    $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
+    $full = static fn(string $type, int $version, string $body): string => $box($type, chr($version) . "\x00\x00\x00" . $body);
+    $ftyp = $box('ftyp', 'heic' . pack('N', 0) . 'mif1heic');
+    $hdlr = $full('hdlr', 0, pack('N', 0) . 'pict' . str_repeat("\x00", 13));
+    $pitm = $full('pitm', 0, pack('n', 1));
+    if ($shape === 'iloc') {
+      $items = '';
+      for ($i = 1; $i <= $count; $i++) {
+        // item_ID, construction_method, data_reference_index, extent_count.
+        $items .= pack('nnnn', $i, 0, 0, 0xFFFF);
+      }
+      $body = $full('iloc', 1, "\x00\x00" . pack('n', $count) . $items);
+    }
+    else {
+      $refs = '';
+      for ($i = 0; $i < $count; $i++) {
+        $refs .= $box('dimg', pack('nnn', 1, 1, 2));
+      }
+      $body = $full('iref', 0, $refs);
+    }
+    return $ftyp . $full('meta', 0, $hdlr . $pitm . $body);
+  }
+
+  /**
+   * A synthetic HEIC: a 2x2 grid of HEVC tiles, rotated 90 degrees.
+   *
+   * The container is exactly what iPhones write (grid item, hidden tiles,
+   * grid descriptor in idat, irot on the grid), but the tile payloads are
+   * placeholders, so it parses everywhere and decodes nowhere.
+   *
+   * @return string
+   *   The file: 4 tiles of 64x64, an output of 120x100 before rotation.
+   */
+  public static function heicGrid(): string {
+    $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
+    $full = static fn(string $type, int $version, int $flags, string $body): string => $box($type, chr($version) . substr(pack('N', $flags), 1) . $body);
+
+    $hvcc = "\x01"
+      . "\x01"
+      . pack('N', 0x60000000)
+      . "\xB0\x00\x00\x00\x00\x00"
+      . chr(93)
+      . "\xF0\x00\xFC\xFD\xF8\xF8\x00\x00\x0F"
+      . "\x00";
+    $tile_data = [];
+    for ($i = 0; $i < 4; $i++) {
+      $nal = "\x26\x01" . str_repeat(chr(0x10 + $i), 6);
+      $tile_data[] = pack('N', strlen($nal)) . $nal;
+    }
+
+    $ipco = $box('ipco',
+      $box('hvcC', $hvcc)
+      . $full('ispe', 0, 0, pack('NN', 64, 64))
+      . $full('ispe', 0, 0, pack('NN', 120, 100))
+      . $box('irot', "\x01"));
+    // Property indexes: 1 hvcC, 2 tile ispe, 3 grid ispe, 4 irot.
+    $ipma_entries = pack('n', 1) . "\x02\x03\x04";
+    for ($id = 2; $id <= 5; $id++) {
+      $ipma_entries .= pack('n', $id) . "\x02\x81\x02";
+    }
+    $ipma = $full('ipma', 0, 0, pack('N', 5) . $ipma_entries);
+
+    $infe = $full('infe', 2, 0, pack('nn', 1, 0) . 'grid' . "\x00");
+    for ($id = 2; $id <= 5; $id++) {
+      $infe .= $full('infe', 2, 1, pack('nn', $id, 0) . 'hvc1' . "\x00");
+    }
+    $iinf = $full('iinf', 0, 0, pack('n', 5) . $infe);
+    $iref = $full('iref', 0, 0, $box('dimg', pack('nn', 1, 4) . pack('nnnn', 2, 3, 4, 5)));
+    $grid = "\x00\x00\x01\x01" . pack('nn', 120, 100);
+    $idat = $box('idat', $grid);
+
+    $meta = static function (int $mdat_body) use ($full, $box, $iinf, $iref, $ipco, $ipma, $idat, $tile_data, $grid): string {
+      // An iloc box of version 1: 4-byte offsets and lengths, no base offset.
+      $entries = pack('n', 1) . pack('n', 1) . pack('n', 0) . pack('n', 1) . pack('NN', 0, strlen($grid));
+      $offset = $mdat_body;
+      for ($id = 2; $id <= 5; $id++) {
+        $entries .= pack('n', $id) . pack('n', 0) . pack('n', 0) . pack('n', 1) . pack('NN', $offset, strlen($tile_data[$id - 2]));
+        $offset += strlen($tile_data[$id - 2]);
+      }
+      $iloc = $full('iloc', 1, 0, "\x44\x00" . pack('n', 5) . $entries);
+      return $full('meta', 0, 0,
+        $full('hdlr', 0, 0, pack('N', 0) . 'pict' . str_repeat("\x00", 12) . "\x00")
+        . $full('pitm', 0, 0, pack('n', 1))
+        . $iinf . $iref . $iloc . $box('iprp', $ipco . $ipma) . $idat);
+    };
+    $ftyp = $box('ftyp', 'heic' . pack('N', 0) . 'mif1heic');
+    $mdat_body = strlen($ftyp) + strlen($meta(0)) + 8;
+    return $ftyp . $meta($mdat_body) . $box('mdat', implode('', $tile_data));
+  }
+
+}

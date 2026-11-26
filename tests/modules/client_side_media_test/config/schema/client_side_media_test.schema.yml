@@ -1,0 +1,7 @@
+field.field.*.*.*.third_party.client_side_media_test:
+  type: mapping
+  label: 'A third-party setting owned by another module'
+  mapping:
+    marker:
+      type: string
+      label: 'Marker'

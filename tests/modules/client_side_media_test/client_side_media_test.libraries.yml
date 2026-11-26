@@ -1,0 +1,4 @@
+no_support:
+  header: true
+  js:
+    js/no_support.js: { weight: -100 }

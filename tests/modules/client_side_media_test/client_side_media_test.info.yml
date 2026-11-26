@@ -1,0 +1,7 @@
+name: 'Client-side media test'
+type: module
+description: 'Records uploads as the server receives them, and simulates browsers without support.'
+package: Testing
+hidden: true
+dependencies:
+  - client_side_media:client_side_media

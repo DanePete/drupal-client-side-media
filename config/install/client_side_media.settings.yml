@@ -1,0 +1,10 @@
+image_fields: true
+editor_images: true
+server_max_megapixels: 40
+defaults:
+  max_width: 2560
+  max_height: 2560
+  format: original
+  quality: 82
+  strip_metadata: true
+  convert_heic: true

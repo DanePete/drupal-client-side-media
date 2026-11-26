@@ -1,0 +1,26 @@
+services:
+  _defaults:
+    autowire: true
+
+  logger.channel.client_side_media:
+    parent: logger.channel_base
+    arguments: ['client_side_media']
+
+  Drupal\client_side_media\Metadata\MetadataStripper: ~
+
+  Drupal\client_side_media\SettingsResolver: ~
+  client_side_media.settings_resolver:
+    alias: Drupal\client_side_media\SettingsResolver
+
+  Drupal\client_side_media\MetadataAudit: ~
+
+  # JSON:API and REST uploads get the same validators as the upload widget.
+  client_side_media.file_validator:
+    class: Drupal\client_side_media\Validation\ApiUploadValidator
+    decorates: file.validator
+    autowire: false
+    arguments:
+      - '@client_side_media.file_validator.inner'
+      - '@current_route_match'
+      - '@entity_field.manager'
+      - '@Drupal\client_side_media\SettingsResolver'

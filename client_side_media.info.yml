@@ -1,0 +1,9 @@
+name: Client-side media
+type: module
+description: 'Resizes, converts (HEIC, AVIF, WebP) and strips location data from images in the browser before upload, with server-side fallback.'
+package: Media
+core_version_requirement: ^11.3 || ^12
+configure: client_side_media.settings
+dependencies:
+  - drupal:file
+  - drupal:image

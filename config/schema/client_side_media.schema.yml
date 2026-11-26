@@ -1,0 +1,81 @@
+client_side_media.settings:
+  type: config_object
+  label: 'Client-side media settings'
+  constraints:
+    FullyValidatable: ~
+  mapping:
+    image_fields:
+      type: boolean
+      label: 'Process image fields that have no settings of their own'
+    editor_images:
+      type: boolean
+      label: 'Process images uploaded through CKEditor 5'
+    server_max_megapixels:
+      type: integer
+      label: 'Largest image, in megapixels, the server decodes to rotate or resize; 0 never decodes'
+      constraints:
+        Range:
+          min: 0
+          max: 1000
+    defaults:
+      type: client_side_media.processing
+      label: 'Default processing settings'
+
+client_side_media.processing:
+  type: mapping
+  label: 'Image processing settings'
+  mapping:
+    max_width:
+      type: integer
+      label: 'Maximum width in pixels, or 0 for no limit'
+      constraints:
+        Range:
+          min: 0
+          max: 65535
+    max_height:
+      type: integer
+      label: 'Maximum height in pixels, or 0 for no limit'
+      constraints:
+        Range:
+          min: 0
+          max: 65535
+    format:
+      type: string
+      label: 'Output format'
+      constraints:
+        Choice:
+          choices:
+            - original
+            - jpeg
+            - webp
+            - avif
+    quality:
+      type: integer
+      label: 'Quality for lossy formats, from 1 to 100'
+      constraints:
+        Range:
+          min: 1
+          max: 100
+    strip_metadata:
+      type: boolean
+      label: 'Remove location and other metadata'
+    convert_heic:
+      type: boolean
+      label: 'Convert HEIC and HEIF photos'
+
+field.field.*.*.*.third_party.client_side_media:
+  type: mapping
+  label: 'Client-side media settings for this field'
+  mapping:
+    mode:
+      type: string
+      label: 'Processing mode'
+      constraints:
+        Choice:
+          choices:
+            - custom
+            - disabled
+    settings:
+      type: client_side_media.processing
+      label: 'Processing settings for this field'
+      requiredKey: false

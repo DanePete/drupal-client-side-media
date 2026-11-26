@@ -1,0 +1,35 @@
+{
+    "name": "drupal/client_side_media",
+    "type": "drupal-module",
+    "description": "Resize, convert (HEIC, AVIF, WebP) and clean images in the browser before upload, with server fallback.",
+    "keywords": [
+        "Drupal",
+        "image",
+        "upload",
+        "HEIC",
+        "AVIF",
+        "WebP",
+        "EXIF",
+        "privacy"
+    ],
+    "license": "GPL-2.0-or-later",
+    "homepage": "https://www.drupal.org/project/client_side_media",
+    "authors": [
+        {
+            "name": "Dane Petersen (deadnorth)",
+            "homepage": "https://www.drupal.org/u/deadnorth",
+            "role": "Maintainer"
+        }
+    ],
+    "support": {
+        "issues": "https://www.drupal.org/project/issues/client_side_media",
+        "source": "https://git.drupalcode.org/project/client_side_media"
+    },
+    "require": {
+        "php": ">=8.3",
+        "drupal/core": "^11.3 || ^12"
+    },
+    "suggest": {
+        "drush/drush": "For the client-side-media:fields and client-side-media:audit commands."
+    }
+}

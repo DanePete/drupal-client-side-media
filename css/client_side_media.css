@@ -1,0 +1,40 @@
+/**
+ * @file
+ * Client-side media: status text beside upload fields.
+ */
+
+.client-side-media-status:empty,
+.client-side-media-status__progress:empty,
+.client-side-media-status__results:empty,
+.client-side-media-status__alert:empty {
+  display: none;
+}
+
+.client-side-media-status {
+  margin-block: 0.5rem;
+}
+
+.client-side-media-status__progress {
+  margin: 0;
+  font-style: italic;
+}
+
+.client-side-media-status__results {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.client-side-media-capabilities__list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.client-side-media-capabilities__list dt {
+  font-weight: bold;
+}
+
+.client-side-media-capabilities__list dd {
+  margin: 0;
+}

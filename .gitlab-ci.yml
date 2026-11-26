@@ -1,0 +1,35 @@
+################
+# GitLab CI for Drupal contrib projects, from the drupal.org template.
+# Documentation: https://project.pages.drupalcode.org/gitlab_templates/
+################
+include:
+  - project: $_GITLAB_TEMPLATES_REPO
+    ref: $_GITLAB_TEMPLATES_REF
+    file:
+      - '/includes/include.drupalci.main.yml'
+      - '/includes/include.drupalci.variables.yml'
+      - '/includes/include.drupalci.workflows.yml'
+
+variables:
+  OPT_IN_TEST_NEXT_MAJOR: '1'
+  OPT_IN_TEST_PREVIOUS_MINOR: '1'
+  OPT_IN_TEST_MAX_PHP: '1'
+
+################
+# The same PHPUnit suites on PostgreSQL and SQLite as well as the default
+# MySQL/MariaDB job: the module reaches the database only through the entity
+# and config APIs, and must work on every database core supports.
+# Variable values are defined in gitlab_templates'
+# includes/include.drupalci.hidden-variables.yml.
+################
+phpunit (postgresql):
+  extends: phpunit
+  variables:
+    _TARGET_DB_TYPE: $POSTGRESQL
+    _TARGET_DB_VERSION: $CORE_PGSQL_MAX
+
+phpunit (sqlite):
+  extends: phpunit
+  variables:
+    _TARGET_DB_TYPE: $SQLITE
+    _TARGET_DB_VERSION: $CORE_SQLITE_MAX

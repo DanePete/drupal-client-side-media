@@ -1,0 +1,929 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Drupal\client_side_media\Metadata;
+
+/**
+ * Finds and removes metadata from JPEG, PNG and WebP files without re-encoding.
+ *
+ * Removal works on the container: segments and chunks that carry EXIF, GPS,
+ * XMP, IPTC, comments, embedded thumbnails and trailing data are dropped, and
+ * the compressed image data is copied byte for byte, so there is no quality
+ * loss. What is kept is what decoders need to show the same picture: JPEG
+ * tables and scans, the JFIF header, ICC color profiles and the Adobe color
+ * transform marker; PNG critical and color chunks; WebP bitstream, alpha,
+ * animation and ICC chunks. An orientation the caller asks to keep is written
+ * back as a minimal EXIF block holding that tag alone.
+ *
+ * Files cut short inside their picture data are still cleaned: everything
+ * that can hold metadata (for a JPEG, every segment before the first scan)
+ * was walked, so the walked part is cleaned and the rest copied as it is.
+ * Only a file whose metadata section itself cannot be walked is refused
+ * (strip() returns NULL), and the report says so through needsReencode().
+ *
+ * Every read is bounds-checked and loops are bounded by the input length, so a
+ * malformed or hostile file produces a report rather than an error.
+ *
+ * The same rules are implemented for the browser in js/csm.core.js, and the
+ * two produce byte-identical output.
+ */
+final class MetadataStripper {
+
+  private const JPEG_SOI = "\xFF\xD8";
+  private const PNG_SIGNATURE = "\x89PNG\r\n\x1A\n";
+
+  /**
+   * PNG chunks that hold text or metadata rather than picture.
+   */
+  private const PNG_METADATA_CHUNKS = ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME'];
+
+  /**
+   * Upper bound on TIFF IFD entries read, far above any real camera.
+   */
+  private const MAX_IFD_ENTRIES = 1000;
+
+  /**
+   * Upper bound on GIF blocks walked to count frames.
+   */
+  private const MAX_GIF_BLOCKS = 100000;
+
+  /**
+   * Byte strings that mark metadata in a part of a file that was not walked.
+   *
+   * A file cut short or damaged after its header is cleaned up to the damage
+   * and the rest kept as it is. If that rest carries one of these, a reader
+   * that resynchronises past the damage could still find metadata in it, so
+   * the file is treated as not walked and re-encoded instead.
+   */
+  private const TAIL_SIGNATURES = [
+    'jpeg' => ["Exif\x00\x00", 'http://ns.adobe.com/', "Photoshop 3.0\x00"],
+    'png' => ['eXIf', 'tEXt', 'zTXt', 'iTXt'],
+    'webp' => ['EXIF', 'XMP '],
+  ];
+
+  /**
+   * Identifies the image format from its leading bytes.
+   *
+   * @return string|null
+   *   'jpeg', 'png', 'webp', 'gif', 'avif', 'heif', or NULL.
+   */
+  public static function detectFormat(string $bytes): ?string {
+    if (str_starts_with($bytes, self::JPEG_SOI . "\xFF")) {
+      return 'jpeg';
+    }
+    if (str_starts_with($bytes, self::PNG_SIGNATURE)) {
+      return 'png';
+    }
+    if (strlen($bytes) >= 12 && str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WEBP') {
+      return 'webp';
+    }
+    if (str_starts_with($bytes, 'GIF87a') || str_starts_with($bytes, 'GIF89a')) {
+      return 'gif';
+    }
+    if (strlen($bytes) >= 16 && substr($bytes, 4, 4) === 'ftyp') {
+      $size = self::u32be($bytes, 0);
+      $brands = substr($bytes, 8, max(0, min($size, 64) - 8));
+      if (str_contains($brands, 'avif') || str_contains($brands, 'avis')) {
+        return 'avif';
+      }
+      foreach (['heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'mif1', 'msf1'] as $brand) {
+        if (str_contains($brands, $brand)) {
+          return 'heif';
+        }
+      }
+    }
+    return NULL;
+  }
+
+  /**
+   * Reports the metadata in a file without changing it.
+   */
+  public function inspect(string $bytes): MetadataReport {
+    return match (self::detectFormat($bytes)) {
+      'jpeg' => $this->walkJpeg($bytes, FALSE)[0],
+      'png' => $this->walkPng($bytes, FALSE)[0],
+      'webp' => $this->walkWebp($bytes, FALSE)[0],
+      'gif' => $this->inspectGif($bytes),
+      default => new MetadataReport(self::detectFormat($bytes)),
+    };
+  }
+
+  /**
+   * Returns the file with its metadata removed.
+   *
+   * @param string $bytes
+   *   The file contents.
+   * @param int $orientation
+   *   An EXIF orientation to keep (2 to 8) in a minimal EXIF block that holds
+   *   nothing else, so the picture still displays upright; 1 to keep none.
+   * @param bool $location_only
+   *   Remove only location: GPS coordinates in EXIF are zeroed in place, XMP
+   *   that records a location is dropped, multi-picture extras (which carry
+   *   their own GPS) are dropped, and everything else, such as creator and
+   *   rights data, is kept.
+   *
+   * @return string|null
+   *   The cleaned file, or NULL when the format is not supported or its
+   *   metadata section cannot be walked.
+   */
+  public function strip(string $bytes, int $orientation = 1, bool $location_only = FALSE): ?string {
+    [$report, $output] = match (self::detectFormat($bytes)) {
+      'jpeg' => $this->walkJpeg($bytes, TRUE, $orientation, $location_only),
+      'png' => $this->walkPng($bytes, TRUE, $orientation, $location_only),
+      'webp' => $this->walkWebp($bytes, TRUE, $orientation, $location_only),
+      default => [NULL, NULL],
+    };
+    return $report instanceof MetadataReport && $report->headerComplete ? $output : NULL;
+  }
+
+  /**
+   * TIFF-structured EXIF holding only an orientation tag.
+   */
+  public static function orientationTiff(int $orientation): string {
+    return "MM\x00\x2A" . pack('N', 8)
+      . pack('n', 1)
+      . pack('nnN', 0x0112, 3, 1) . pack('n', $orientation) . "\x00\x00"
+      . pack('N', 0);
+  }
+
+  /**
+   * Builds an EXIF APP1 segment that holds only the orientation tag.
+   */
+  public static function orientationSegment(int $orientation): string {
+    $payload = "Exif\x00\x00" . self::orientationTiff($orientation);
+    return "\xFF\xE1" . pack('n', strlen($payload) + 2) . $payload;
+  }
+
+  /**
+   * Copies a JPEG's ICC color profile into another JPEG that has none.
+   *
+   * The image toolkit drops the profile when it rotates or resizes, but keeps
+   * the pixel values, so a Display P3 photo would otherwise be read as sRGB
+   * and look washed out.
+   *
+   * @param string $from
+   *   The original JPEG.
+   * @param string $to
+   *   The re-encoded JPEG.
+   *
+   * @return string
+   *   $to with the profile segments inserted, or unchanged.
+   */
+  public static function copyIccProfile(string $from, string $to): string {
+    if (self::detectFormat($from) !== 'jpeg' || self::detectFormat($to) !== 'jpeg' || str_contains($to, "ICC_PROFILE\x00")) {
+      return $to;
+    }
+    $segments = '';
+    $pos = 2;
+    $len = strlen($from);
+    while ($pos + 4 <= $len && $from[$pos] === "\xFF") {
+      $marker = ord($from[$pos + 1]);
+      $seg_len = self::u16be($from, $pos + 2);
+      if ($marker === 0xDA || $seg_len < 2 || $pos + 2 + $seg_len > $len) {
+        break;
+      }
+      if ($marker === 0xE2 && substr($from, $pos + 4, 12) === "ICC_PROFILE\x00") {
+        $segments .= substr($from, $pos, $seg_len + 2);
+      }
+      $pos += 2 + $seg_len;
+    }
+    if ($segments === '') {
+      return $to;
+    }
+    $at = 2;
+    if (substr($to, 2, 2) === "\xFF\xE0") {
+      $at = 4 + self::u16be($to, 4);
+    }
+    return substr($to, 0, $at) . $segments . substr($to, $at);
+  }
+
+  /**
+   * Carries a JPEG's EXIF, XMP and IPTC into a re-encoded copy of it.
+   *
+   * Used when a field keeps metadata and the server had to rotate or resize:
+   * the image toolkit writes none. The orientation is set to the one given
+   * (1 when the toolkit already turned the pixels upright), in EXIF and in
+   * XMP, so the picture is not turned twice.
+   *
+   * @param string $from
+   *   The original JPEG.
+   * @param string $to
+   *   The re-encoded JPEG.
+   * @param int $orientation
+   *   The orientation the copy should declare, 1 to 8.
+   *
+   * @return string
+   *   $to with the metadata segments inserted, or unchanged.
+   */
+  public static function copyJpegMetadata(string $from, string $to, int $orientation = 1): string {
+    if (self::detectFormat($from) !== 'jpeg' || self::detectFormat($to) !== 'jpeg') {
+      return $to;
+    }
+    $segments = '';
+    $pos = 2;
+    $len = strlen($from);
+    while ($pos + 4 <= $len && $from[$pos] === "\xFF") {
+      $marker = ord($from[$pos + 1]);
+      $seg_len = self::u16be($from, $pos + 2);
+      if ($marker === 0xDA || $seg_len < 2 || $pos + 2 + $seg_len > $len) {
+        break;
+      }
+      $payload = substr($from, $pos + 4, $seg_len - 2);
+      if ($marker === 0xE1 && str_starts_with($payload, "Exif\x00\x00")) {
+        $payload = "Exif\x00\x00" . self::setOrientation(substr($payload, 6), $orientation);
+      }
+      elseif ($marker === 0xE1 && str_starts_with($payload, 'http://ns.adobe.com/')) {
+        // The packet is UTF-8; only the ASCII digit changes.
+        $payload = (string) preg_replace('/(tiff:Orientation="|<tiff:Orientation>)[1-8]/', '${1}' . $orientation, $payload);
+      }
+      elseif ($marker !== 0xED) {
+        $pos += 2 + $seg_len;
+        continue;
+      }
+      $segments .= "\xFF" . chr($marker) . pack('n', strlen($payload) + 2) . $payload;
+      $pos += 2 + $seg_len;
+    }
+    if ($segments === '') {
+      return $to;
+    }
+    $at = 2;
+    if (substr($to, 2, 2) === "\xFF\xE0") {
+      $at = 4 + self::u16be($to, 4);
+    }
+    return substr($to, 0, $at) . $segments . substr($to, $at);
+  }
+
+  /**
+   * Sets the orientation tag in TIFF-structured EXIF, where it exists.
+   */
+  private static function setOrientation(string $tiff, int $orientation): string {
+    $header = self::tiffHeader($tiff);
+    if ($header === NULL) {
+      return $tiff;
+    }
+    [$u16, , $ifd, $count] = $header;
+    $value = str_starts_with($tiff, 'II') ? pack('v', $orientation) : pack('n', $orientation);
+    for ($i = 0; $i < $count; $i++) {
+      $entry = $ifd + 2 + $i * 12;
+      if ($u16($entry) === 0x0112 && $u16($entry + 2) === 3) {
+        $tiff = substr_replace($tiff, $value, $entry + 8, 2);
+      }
+    }
+    return $tiff;
+  }
+
+  /**
+   * Walks a JPEG's segments, optionally writing the cleaned file.
+   *
+   * @return array{0: \Drupal\client_side_media\Metadata\MetadataReport, 1: string|null}
+   *   The report and, when $write is TRUE and the metadata section was
+   *   walked, the cleaned bytes.
+   */
+  private function walkJpeg(string $b, bool $write, int $keep_orientation = 1, bool $location_only = FALSE): array {
+    $len = strlen($b);
+    $out = self::JPEG_SOI;
+    $pos = 2;
+    $found = [];
+    $orientation = 1;
+    $exif_seen = FALSE;
+    $in_scan = FALSE;
+    // In location-only mode the camera's own EXIF block is kept, orientation
+    // included, so no minimal block is needed.
+    $exif_written = $location_only || !($keep_orientation >= 2 && $keep_orientation <= 8);
+    $header_complete = FALSE;
+    $well_formed = FALSE;
+
+    while ($pos < $len) {
+      if ($in_scan) {
+        // Entropy-coded data: a 0xFF followed by 0x00 or a restart marker is
+        // part of the data; anything else starts the next marker.
+        $start = $pos;
+        $marker_at = NULL;
+        while (($ff = strpos($b, "\xFF", $pos)) !== FALSE && $ff + 1 < $len) {
+          $next = ord($b[$ff + 1]);
+          if ($next === 0x00 || ($next >= 0xD0 && $next <= 0xD7)) {
+            $pos = $ff + 2;
+            continue;
+          }
+          if ($next === 0xFF) {
+            $pos = $ff + 1;
+            continue;
+          }
+          $marker_at = $ff;
+          break;
+        }
+        if ($marker_at === NULL) {
+          // Cut short inside the picture: keep what there is.
+          $header_complete = $header_complete && !self::holdsMetadata($b, $start, $len, 'jpeg');
+          if ($write) {
+            $out .= substr($b, $start);
+          }
+          break;
+        }
+        if ($write) {
+          $out .= substr($b, $start, $marker_at - $start);
+        }
+        $pos = $marker_at;
+        $in_scan = FALSE;
+        continue;
+      }
+
+      $segment_start = $pos;
+      if ($b[$pos] !== "\xFF") {
+        $header_complete = $header_complete && !self::holdsMetadata($b, $segment_start, $len, 'jpeg');
+        if ($header_complete && $write) {
+          $out .= substr($b, $segment_start);
+        }
+        break;
+      }
+      while ($pos < $len && $b[$pos] === "\xFF") {
+        $pos++;
+      }
+      if ($pos >= $len) {
+        break;
+      }
+      $marker = ord($b[$pos]);
+      $pos++;
+
+      if ($marker === 0xD9) {
+        if ($write) {
+          $out .= "\xFF\xD9";
+        }
+        if ($pos < $len) {
+          // Data after the first image: multi-picture extras such as HDR gain
+          // maps and depth maps, each with EXIF of its own, or vendor
+          // trailers. Dropped in every mode.
+          $found[] = str_contains(substr($b, $pos, 65536), self::JPEG_SOI . "\xFF") ? MetadataReport::EXTRA_IMAGES : MetadataReport::TRAILER;
+        }
+        $well_formed = TRUE;
+        break;
+      }
+      if (($marker >= 0xD0 && $marker <= 0xD7) || $marker === 0x01 || $marker === 0xD8) {
+        if ($write) {
+          $out .= "\xFF" . chr($marker);
+        }
+        continue;
+      }
+      $seg_len = $pos + 2 <= $len ? self::u16be($b, $pos) : 0;
+      if ($seg_len < 2 || $pos + $seg_len > $len) {
+        $header_complete = $header_complete && !self::holdsMetadata($b, $segment_start, $len, 'jpeg');
+        if ($header_complete && $write) {
+          $out .= substr($b, $segment_start);
+        }
+        break;
+      }
+      $payload = substr($b, $pos + 2, $seg_len - 2);
+      $kept = $this->classifyJpegSegment($marker, $payload, $found, $orientation, $exif_seen, $location_only);
+      if ($write && $kept !== NULL) {
+        if (!$exif_written && $marker !== 0xE0) {
+          $out .= self::orientationSegment($keep_orientation);
+          $exif_written = TRUE;
+        }
+        $out .= "\xFF" . chr($marker) . pack('n', strlen($kept) + 2) . $kept;
+      }
+      $pos += $seg_len;
+      if ($marker === 0xDA) {
+        $in_scan = TRUE;
+        $header_complete = TRUE;
+      }
+    }
+
+    $report = new MetadataReport('jpeg', $well_formed, $orientation, array_values(array_unique($found)), FALSE, $header_complete);
+    return [$report, $write && $header_complete ? $out : NULL];
+  }
+
+  /**
+   * Decides what of a JPEG segment is kept, recording what it holds.
+   *
+   * @param int $marker
+   *   The marker byte.
+   * @param string $payload
+   *   The segment payload, after the length.
+   * @param list<string> $found
+   *   Kinds of metadata found so far; appended to.
+   * @param int $orientation
+   *   The EXIF orientation; set from the first EXIF segment, as decoders do.
+   * @param bool $exif_seen
+   *   Whether an EXIF segment was already read.
+   * @param bool $location_only
+   *   Whether only location is being removed.
+   *
+   * @return string|null
+   *   The payload to write, possibly changed, or NULL to drop the segment.
+   */
+  private function classifyJpegSegment(int $marker, string $payload, array &$found, int &$orientation, bool &$exif_seen, bool $location_only): ?string {
+    if ($marker === 0xFE) {
+      $found[] = MetadataReport::COMMENT;
+      return $location_only ? $payload : NULL;
+    }
+    if ($marker < 0xE0 || $marker > 0xEF) {
+      return $payload;
+    }
+    if ($marker === 0xE0 && str_starts_with($payload, "JFIF\x00")) {
+      return $payload;
+    }
+    if ($marker === 0xE2 && str_starts_with($payload, "ICC_PROFILE\x00")) {
+      return $payload;
+    }
+    if ($marker === 0xEE && str_starts_with($payload, 'Adobe')) {
+      return $payload;
+    }
+    if ($marker === 0xE1 && str_starts_with($payload, "Exif\x00\x00")) {
+      $read = 1;
+      if ($this->readTiff(substr($payload, 6), $found, $read)) {
+        $found[] = MetadataReport::EXIF;
+      }
+      if (!$exif_seen) {
+        $orientation = $read;
+        $exif_seen = TRUE;
+      }
+      return $location_only ? "Exif\x00\x00" . self::zeroGps(substr($payload, 6)) : NULL;
+    }
+    if ($marker === 0xE1 && str_starts_with($payload, 'http://ns.adobe.com/')) {
+      $found[] = MetadataReport::XMP;
+      $located = self::xmpHasLocation($payload);
+      if ($located) {
+        $found[] = MetadataReport::LOCATION;
+      }
+      return $location_only && !$located ? $payload : NULL;
+    }
+    if ($marker === 0xE2 && str_starts_with($payload, "MPF\x00")) {
+      // Multi-picture extras carry their own EXIF and GPS: dropped in every
+      // mode, with the images after the end of the first one.
+      $found[] = MetadataReport::EXTRA_IMAGES;
+      return NULL;
+    }
+    $found[] = match (TRUE) {
+      $marker === 0xE0 && str_starts_with($payload, "JFXX\x00") => MetadataReport::THUMBNAIL,
+      $marker === 0xED => MetadataReport::IPTC,
+      default => MetadataReport::OTHER,
+    };
+    return $location_only ? $payload : NULL;
+  }
+
+  /**
+   * Walks a PNG's chunks, optionally writing the cleaned file.
+   *
+   * @return array{0: \Drupal\client_side_media\Metadata\MetadataReport, 1: string|null}
+   *   The report and, when $write is TRUE, the cleaned bytes.
+   */
+  private function walkPng(string $b, bool $write, int $keep_orientation = 1, bool $location_only = FALSE): array {
+    $len = strlen($b);
+    $out = self::PNG_SIGNATURE;
+    $pos = 8;
+    $found = [];
+    $orientation = 1;
+    $exif_seen = FALSE;
+    $well_formed = FALSE;
+    $animated = FALSE;
+    $header_complete = TRUE;
+    $add_orientation = !$location_only && $keep_orientation >= 2 && $keep_orientation <= 8;
+
+    while ($pos + 12 <= $len) {
+      $chunk_len = self::u32be($b, $pos);
+      $type = substr($b, $pos + 4, 4);
+      if ($chunk_len > $len - $pos - 12) {
+        // Cut short, or a bogus length: keep the rest as it is, unless it is
+        // a metadata chunk.
+        if (!in_array($type, self::PNG_METADATA_CHUNKS, TRUE)) {
+          $header_complete = !self::holdsMetadata($b, $pos, $len, 'png');
+          if ($write) {
+            $out .= substr($b, $pos);
+          }
+        }
+        $pos = $len;
+        break;
+      }
+      $total = 12 + $chunk_len;
+      if ($type === 'acTL') {
+        $animated = TRUE;
+      }
+      if (in_array($type, self::PNG_METADATA_CHUNKS, TRUE)) {
+        $data = substr($b, $pos + 8, $chunk_len);
+        $keep = NULL;
+        if ($type === 'eXIf') {
+          $read = 1;
+          if ($this->readTiff($data, $found, $read)) {
+            $found[] = MetadataReport::EXIF;
+          }
+          if (!$exif_seen) {
+            $orientation = $read;
+            $exif_seen = TRUE;
+          }
+          $keep = $location_only ? self::zeroGps($data) : NULL;
+        }
+        elseif ($type === 'iTXt' && str_starts_with($data, "XML:com.adobe.xmp\x00")) {
+          $found[] = MetadataReport::XMP;
+          $located = self::xmpHasLocation($data);
+          if ($located) {
+            $found[] = MetadataReport::LOCATION;
+          }
+          $keep = $location_only && !$located ? $data : NULL;
+        }
+        else {
+          $found[] = MetadataReport::TEXT;
+          $keep = $location_only ? $data : NULL;
+        }
+        if ($write && $keep !== NULL) {
+          $out .= self::pngChunk($type, $keep);
+        }
+      }
+      elseif ($write) {
+        $out .= substr($b, $pos, $total);
+        if ($type === 'IHDR' && $add_orientation) {
+          $out .= self::pngChunk('eXIf', self::orientationTiff($keep_orientation));
+        }
+      }
+      $pos += $total;
+      if ($type === 'IEND') {
+        if ($pos < $len) {
+          $found[] = MetadataReport::TRAILER;
+        }
+        $well_formed = TRUE;
+        break;
+      }
+    }
+    if (!$well_formed && $pos < $len) {
+      // Fewer than 12 bytes left: a fragment, kept as it is.
+      $header_complete = !self::holdsMetadata($b, $pos, $len, 'png');
+      if ($write) {
+        $out .= substr($b, $pos);
+      }
+    }
+
+    $report = new MetadataReport('png', $well_formed, $orientation, array_values(array_unique($found)), $animated, $header_complete);
+    return [$report, $write && $header_complete ? $out : NULL];
+  }
+
+  /**
+   * Walks a WebP's RIFF chunks, optionally writing the cleaned file.
+   *
+   * @return array{0: \Drupal\client_side_media\Metadata\MetadataReport, 1: string|null}
+   *   The report and, when $write is TRUE, the cleaned bytes.
+   */
+  private function walkWebp(string $b, bool $write, int $keep_orientation = 1, bool $location_only = FALSE): array {
+    $len = strlen($b);
+    $riff_end = min($len, 8 + self::u32le($b, 4));
+    $pos = 12;
+    $found = [];
+    $orientation = 1;
+    $exif_seen = FALSE;
+    $body = '';
+    $well_formed = TRUE;
+    $animated = FALSE;
+    $has_vp8x = FALSE;
+    $add_orientation = !$location_only && $keep_orientation >= 2 && $keep_orientation <= 8;
+    $exif_kept = FALSE;
+    $xmp_kept = FALSE;
+    $vp8x_at = -1;
+    $header_complete = TRUE;
+
+    while ($pos < $riff_end) {
+      $fourcc = substr($b, $pos, 4);
+      $size = $pos + 8 <= $riff_end ? self::u32le($b, $pos + 4) : 0;
+      if ($pos + 8 > $riff_end || $size > $riff_end - $pos - 8) {
+        // Cut short: keep the rest as it is, unless it is metadata.
+        $well_formed = FALSE;
+        if ($fourcc !== 'EXIF' && $fourcc !== 'XMP ') {
+          $header_complete = !self::holdsMetadata($b, $pos, $riff_end, 'webp');
+          if ($write) {
+            $body .= substr($b, $pos, $riff_end - $pos);
+          }
+        }
+        break;
+      }
+      $data = substr($b, $pos + 8, $size);
+      $pad = $size & 1 ? "\x00" : '';
+      if ($fourcc === 'VP8X' && $size >= 1) {
+        $has_vp8x = TRUE;
+        $animated = (ord($data[0]) & 0x02) !== 0;
+      }
+      if ($fourcc === 'EXIF') {
+        $tiff = str_starts_with($data, "Exif\x00\x00") ? substr($data, 6) : $data;
+        $read = 1;
+        if ($this->readTiff($tiff, $found, $read)) {
+          $found[] = MetadataReport::EXIF;
+        }
+        if (!$exif_seen) {
+          $orientation = $read;
+          $exif_seen = TRUE;
+        }
+        if ($write && $location_only) {
+          $kept = str_starts_with($data, "Exif\x00\x00") ? "Exif\x00\x00" . self::zeroGps($tiff) : self::zeroGps($tiff);
+          $body .= 'EXIF' . pack('V', strlen($kept)) . $kept . (strlen($kept) & 1 ? "\x00" : '');
+          $exif_kept = TRUE;
+        }
+      }
+      elseif ($fourcc === 'XMP ') {
+        $found[] = MetadataReport::XMP;
+        $located = self::xmpHasLocation($data);
+        if ($located) {
+          $found[] = MetadataReport::LOCATION;
+        }
+        if ($write && $location_only && !$located) {
+          $body .= $fourcc . pack('V', $size) . $data . $pad;
+          $xmp_kept = TRUE;
+        }
+      }
+      elseif ($write) {
+        if ($fourcc === 'VP8X') {
+          $vp8x_at = strlen($body);
+        }
+        $body .= $fourcc . pack('V', $size) . $data . $pad;
+      }
+      $pos += 8 + $size + ($size & 1);
+    }
+    if ($riff_end < $len) {
+      $found[] = MetadataReport::TRAILER;
+    }
+
+    $output = NULL;
+    if ($write && $header_complete) {
+      if ($add_orientation && $has_vp8x) {
+        $tiff = self::orientationTiff($keep_orientation);
+        $body .= 'EXIF' . pack('V', strlen($tiff)) . $tiff;
+        $exif_kept = TRUE;
+      }
+      if ($vp8x_at >= 0) {
+        // The EXIF (0x08) and XMP (0x04) flags say whether those chunks exist.
+        $flags = ord($body[$vp8x_at + 8]) & ~0x0C;
+        $flags |= ($exif_kept ? 0x08 : 0) | ($xmp_kept ? 0x04 : 0);
+        $body[$vp8x_at + 8] = chr($flags);
+      }
+      $output = 'RIFF' . pack('V', 4 + strlen($body)) . 'WEBP' . $body;
+    }
+
+    $report = new MetadataReport('webp', $well_formed, $orientation, array_values(array_unique($found)), $animated, $header_complete);
+    return [$report, $output];
+  }
+
+  /**
+   * Reports a GIF: whether it is animated. GIF metadata is not removed.
+   */
+  private function inspectGif(string $b): MetadataReport {
+    $len = strlen($b);
+    $pos = 13;
+    if ($len > 10 && (ord($b[10]) & 0x80)) {
+      $pos += 3 * (2 ** ((ord($b[10]) & 0x07) + 1));
+    }
+    $frames = 0;
+    $well_formed = FALSE;
+    $skip = static function (int $at) use ($b, $len): int {
+      while ($at < $len && ord($b[$at]) !== 0) {
+        $at += ord($b[$at]) + 1;
+      }
+      return $at + 1;
+    };
+    for ($blocks = 0; $pos < $len && $blocks < self::MAX_GIF_BLOCKS; $blocks++) {
+      $block = ord($b[$pos]);
+      if ($block === 0x3B) {
+        $well_formed = TRUE;
+        break;
+      }
+      if ($block === 0x21) {
+        $pos = $skip($pos + 2);
+      }
+      elseif ($block === 0x2C && $pos + 10 <= $len) {
+        $frames++;
+        if ($frames > 1) {
+          break;
+        }
+        $at = $pos + 10;
+        if (ord($b[$pos + 9]) & 0x80) {
+          $at += 3 * (2 ** ((ord($b[$pos + 9]) & 0x07) + 1));
+        }
+        $pos = $skip($at + 1);
+      }
+      else {
+        break;
+      }
+    }
+    return new MetadataReport('gif', $well_formed || $frames > 1, 1, [], $frames > 1, FALSE);
+  }
+
+  /**
+   * Reads orientation, GPS and thumbnail presence from TIFF-structured EXIF.
+   *
+   * @param string $tiff
+   *   EXIF data starting at the TIFF header.
+   * @param list<string> $found
+   *   Kinds of metadata found so far; appended to.
+   * @param int $orientation
+   *   Set to the orientation tag's value when it is valid.
+   *
+   * @return bool
+   *   FALSE when the EXIF holds nothing but the orientation tag, as the block
+   *   strip() writes does: that alone is not personal data, and counting it
+   *   would make cleaned files look uncleaned. TRUE otherwise, including for
+   *   EXIF that cannot be read.
+   */
+  private function readTiff(string $tiff, array &$found, int &$orientation): bool {
+    $header = self::tiffHeader($tiff);
+    if ($header === NULL) {
+      return TRUE;
+    }
+    [$u16, $u32, $ifd, $count] = $header;
+    $len = strlen($tiff);
+    $only_orientation = $count === 1 && $u16($ifd + 2) === 0x0112;
+    for ($i = 0; $i < $count; $i++) {
+      $entry = $ifd + 2 + $i * 12;
+      $tag = $u16($entry);
+      if ($tag === 0x0112 && $u16($entry + 2) === 3) {
+        $value = $u16($entry + 8);
+        if ($value >= 1 && $value <= 8) {
+          $orientation = $value;
+        }
+      }
+      elseif ($tag === 0x8825) {
+        $gps = $u32($entry + 8);
+        if ($this->gpsIfdHasCoordinates($gps, $len, $u16)) {
+          $found[] = MetadataReport::LOCATION;
+        }
+      }
+    }
+    $next = $ifd + 2 + $count * 12;
+    if ($next + 4 <= $len && $u32($next) !== 0) {
+      $found[] = MetadataReport::THUMBNAIL;
+      return TRUE;
+    }
+    return !$only_orientation;
+  }
+
+  /**
+   * Reads a TIFF header and IFD0's entry count, bounds-checked.
+   *
+   * @return array{0: \Closure(int): int, 1: \Closure(int): int, 2: int, 3: int}|null
+   *   Readers for 16 and 32-bit values in the TIFF's byte order, IFD0's
+   *   offset and its entry count; NULL when the header is unusable.
+   */
+  private static function tiffHeader(string $tiff): ?array {
+    $len = strlen($tiff);
+    if ($len < 8) {
+      return NULL;
+    }
+    $order = substr($tiff, 0, 2);
+    if ($order !== 'II' && $order !== 'MM') {
+      return NULL;
+    }
+    $le = $order === 'II';
+    $u16 = static fn(int $at): int => $le ? self::u16le($tiff, $at) : self::u16be($tiff, $at);
+    $u32 = static fn(int $at): int => $le ? self::u32le($tiff, $at) : self::u32be($tiff, $at);
+    if ($u16(2) !== 42) {
+      return NULL;
+    }
+    $ifd = $u32(4);
+    if ($ifd < 8 || $ifd + 2 > $len) {
+      return NULL;
+    }
+    $count = min($u16($ifd), self::MAX_IFD_ENTRIES);
+    if ($ifd + 2 + $count * 12 > $len) {
+      return NULL;
+    }
+    return [$u16, $u32, $ifd, $count];
+  }
+
+  /**
+   * Returns TIFF-structured EXIF with its GPS directory emptied.
+   *
+   * The GPS IFD's entries, and the values they point to, are overwritten
+   * with zeros in place, so every other offset stays valid and the rest of
+   * the EXIF (camera, date, creator, rights) is untouched.
+   */
+  private static function zeroGps(string $tiff): string {
+    $header = self::tiffHeader($tiff);
+    if ($header === NULL) {
+      return $tiff;
+    }
+    [$u16, $u32, $ifd, $count] = $header;
+    $len = strlen($tiff);
+    // Bytes per value for each TIFF field type, 1 to 13.
+    $sizes = array_combine(range(1, 13), [1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]);
+    for ($i = 0; $i < $count; $i++) {
+      $entry = $ifd + 2 + $i * 12;
+      if ($u16($entry) !== 0x8825) {
+        continue;
+      }
+      $gps = $u32($entry + 8);
+      if ($gps < 8 || $gps + 2 > $len) {
+        continue;
+      }
+      $gps_count = min($u16($gps), self::MAX_IFD_ENTRIES);
+      for ($j = 0; $j < $gps_count && $gps + 2 + ($j + 1) * 12 <= $len; $j++) {
+        $at = $gps + 2 + $j * 12;
+        $bytes = ($sizes[$u16($at + 2)] ?? 1) * $u32($at + 4);
+        if ($bytes > 4) {
+          $data = $u32($at + 8);
+          if ($data >= 8 && $data < $len) {
+            $bytes = min($bytes, $len - $data);
+            $tiff = substr_replace($tiff, str_repeat("\x00", $bytes), $data, $bytes);
+          }
+        }
+        $tiff = substr_replace($tiff, str_repeat("\x00", 12), $at, 12);
+      }
+      // An empty directory: no entries.
+      $tiff = substr_replace($tiff, "\x00\x00", $gps, 2);
+    }
+    return $tiff;
+  }
+
+  /**
+   * Whether a GPS IFD holds latitude or longitude, not just a version tag.
+   *
+   * @param int $offset
+   *   The GPS IFD offset within the TIFF data.
+   * @param int $len
+   *   The TIFF data length.
+   * @param \Closure(int): int $u16
+   *   Reads a 16-bit value in the TIFF's byte order.
+   */
+  private function gpsIfdHasCoordinates(int $offset, int $len, \Closure $u16): bool {
+    if ($offset < 8 || $offset + 2 > $len) {
+      // A pointer that cannot be followed still says location was recorded.
+      return TRUE;
+    }
+    $count = min($u16($offset), self::MAX_IFD_ENTRIES);
+    for ($i = 0; $i < $count && $offset + 2 + ($i + 1) * 12 <= $len; $i++) {
+      $tag = $u16($offset + 2 + $i * 12);
+      // GPSLatitudeRef, GPSLatitude, GPSLongitudeRef, GPSLongitude, and the
+      // destination and area tags that also locate the photo.
+      if (($tag >= 1 && $tag <= 4) || ($tag >= 19 && $tag <= 22) || $tag === 28) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  /**
+   * Whether bytes that were not walked carry a metadata signature.
+   *
+   * @param string $b
+   *   The file.
+   * @param int $from
+   *   Where the part that was not walked starts.
+   * @param int $to
+   *   Where it ends.
+   * @param string $format
+   *   A key of TAIL_SIGNATURES.
+   */
+  private static function holdsMetadata(string $b, int $from, int $to, string $format): bool {
+    foreach (self::TAIL_SIGNATURES[$format] as $signature) {
+      $at = strpos($b, $signature, min($from, strlen($b)));
+      if ($at !== FALSE && $at + strlen($signature) <= $to) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  /**
+   * Whether an XMP packet records GPS coordinates.
+   */
+  private static function xmpHasLocation(string $xmp): bool {
+    return (bool) preg_match('/GPS(Latitude|Longitude)|LocationCreated|LocationShown/', $xmp);
+  }
+
+  /**
+   * A PNG chunk with its CRC.
+   */
+  private static function pngChunk(string $type, string $data): string {
+    return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+  }
+
+  /**
+   * Reads a big-endian 16-bit integer; 0 past the end.
+   */
+  private static function u16be(string $b, int $at): int {
+    return $at >= 0 && $at + 2 <= strlen($b) ? (ord($b[$at]) << 8) | ord($b[$at + 1]) : 0;
+  }
+
+  /**
+   * Reads a little-endian 16-bit integer; 0 past the end.
+   */
+  private static function u16le(string $b, int $at): int {
+    return $at >= 0 && $at + 2 <= strlen($b) ? ord($b[$at]) | (ord($b[$at + 1]) << 8) : 0;
+  }
+
+  /**
+   * Reads a big-endian 32-bit unsigned integer; 0 past the end.
+   */
+  private static function u32be(string $b, int $at): int {
+    if ($at < 0 || $at + 4 > strlen($b)) {
+      return 0;
+    }
+    $value = unpack('N', $b, $at);
+    return is_array($value) ? (int) $value[1] : 0;
+  }
+
+  /**
+   * Reads a little-endian 32-bit unsigned integer; 0 past the end.
+   */
+  private static function u32le(string $b, int $at): int {
+    if ($at < 0 || $at + 4 > strlen($b)) {
+      return 0;
+    }
+    $value = unpack('V', $b, $at);
+    return is_array($value) ? (int) $value[1] : 0;
+  }
+
+}
