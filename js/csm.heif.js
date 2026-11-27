@@ -92,6 +92,10 @@
     exif: 1048576,
     // The largest picture, in pixels, a HEVC grid may describe.
     pixels: 64000000,
+    // Properties one item may have; real files have fewer than ten.
+    associations: 32,
+    // The longest string read from a property, such as auxC's type URN.
+    text: 256,
   };
 
   /**
@@ -165,7 +169,8 @@
    *   The limit.
    *
    * @return {{value: string, next: number}}
-   *   The string and the offset after its terminator.
+   *   The string, of at most LIMITS.text bytes however long it is, and the
+   *   offset after its terminator.
    */
   function cString(b, at, end) {
     let p = at;
@@ -173,7 +178,9 @@
       p += 1;
     }
     return {
-      value: new TextDecoder().decode(b.subarray(at, Math.min(p, end))),
+      value: new TextDecoder().decode(
+        b.subarray(at, Math.min(p, end, at + LIMITS.text)),
+      ),
       next: p + 1,
     };
   }
@@ -381,11 +388,24 @@
             }
             spend(n);
             const entry = item(id);
+            if (!entry.propIndexes) {
+              entry.propIndexes = new Set();
+            }
             for (let j = 0; j < n; j++) {
               const value = wide ? u16be(b, p) : b[p];
               p += wide ? 2 : 1;
               const index = wide ? value & 0x7fff : value & 0x7f;
               if (index > 0 && properties[index - 1]) {
+                // Each property counts once per item, and an item has few:
+                // otherwise one item could name one box a hundred thousand
+                // times, and every reader of its properties would pay again.
+                if (entry.propIndexes.has(index)) {
+                  throw new Error('Duplicate property association');
+                }
+                if (entry.props.length >= LIMITS.associations) {
+                  throw new Error('Too many properties on one item');
+                }
+                entry.propIndexes.add(index);
                 entry.props.push(properties[index - 1]);
               }
             }
@@ -486,6 +506,83 @@
   }
 
   /**
+   * Parses one property box, once for the whole file.
+   *
+   * @param {object} h
+   *   The parsed file.
+   * @param {object} box
+   *   The property box.
+   *
+   * @return {object}
+   *   The type and what is read from it; strings are read only up to
+   *   LIMITS.text bytes.
+   */
+  function parseProperty(h, box) {
+    if (!h.parsedBoxes) {
+      h.parsedBoxes = new Map();
+    }
+    if (h.parsedBoxes.has(box.start)) {
+      return h.parsedBoxes.get(box.start);
+    }
+    const { b } = h;
+    const p = { type: box.type };
+    switch (box.type) {
+      case 'ispe':
+        p.width = u32be(b, box.body + 4);
+        p.height = u32be(b, box.body + 8);
+        break;
+      case 'hvcC':
+      case 'av1C':
+        p.config = b.subarray(box.body, box.end);
+        break;
+      case 'irot':
+        p.transform = { type: 'rotate', angle: (b[box.body] & 3) * 90 };
+        break;
+      case 'imir':
+        p.transform = { type: 'mirror', axis: b[box.body] & 1 };
+        break;
+      case 'clap': {
+        const r = (i) => u32be(b, box.body + i * 4) | 0;
+        const fraction = (n, d) => (d ? n / d : 0);
+        p.transform = {
+          type: 'crop',
+          width: fraction(r(0), r(1)),
+          height: fraction(r(2), r(3)),
+          x: fraction(r(4), r(5)),
+          y: fraction(r(6), r(7)),
+        };
+        break;
+      }
+      case 'auxC':
+        p.auxType = cString(
+          b,
+          box.body + 4,
+          Math.min(box.end, box.body + 4 + LIMITS.text),
+        ).value;
+        break;
+      case 'colr':
+        if (fourcc(b, box.body) === 'nclx') {
+          p.nclx = {
+            primaries: u16be(b, box.body + 4),
+            transfer: u16be(b, box.body + 6),
+            matrix: u16be(b, box.body + 8),
+            fullRange: (b[box.body + 10] & 0x80) !== 0,
+          };
+        } else if (['prof', 'rICC'].includes(fourcc(b, box.body))) {
+          p.icc = b.subarray(box.body + 4, box.end);
+        }
+        break;
+      default:
+        break;
+    }
+    h.parsedBoxes.set(box.start, p);
+    if (h.spend) {
+      h.spend();
+    }
+    return p;
+  }
+
+  /**
    * Reads the properties attached to an item.
    *
    * @param {object} h
@@ -498,58 +595,47 @@
    *   they apply.
    */
   function itemProperties(h, entry) {
-    const { b } = h;
+    if (entry.properties) {
+      return entry.properties;
+    }
+    // Charged once per item, as the properties are combined; each box is
+    // parsed once for the whole file, however many items name it.
+    if (h.spend) {
+      h.spend(1 + entry.props.length);
+    }
     const out = { width: 0, height: 0, config: null, transforms: [] };
     entry.props.forEach((box) => {
-      switch (box.type) {
+      const p = parseProperty(h, box);
+      switch (p.type) {
         case 'ispe':
-          out.width = u32be(b, box.body + 4);
-          out.height = u32be(b, box.body + 8);
+          out.width = p.width;
+          out.height = p.height;
           break;
         case 'hvcC':
         case 'av1C':
-          out.config = b.subarray(box.body, box.end);
+          out.config = p.config;
           break;
         case 'irot':
-          out.transforms.push({
-            type: 'rotate',
-            angle: (b[box.body] & 3) * 90,
-          });
-          break;
         case 'imir':
-          out.transforms.push({ type: 'mirror', axis: b[box.body] & 1 });
+        case 'clap':
+          out.transforms.push(p.transform);
           break;
-        case 'clap': {
-          const r = (i) => u32be(b, box.body + i * 4) | 0;
-          const fraction = (n, d) => (d ? n / d : 0);
-          out.transforms.push({
-            type: 'crop',
-            width: fraction(r(0), r(1)),
-            height: fraction(r(2), r(3)),
-            x: fraction(r(4), r(5)),
-            y: fraction(r(6), r(7)),
-          });
-          break;
-        }
         case 'auxC':
-          out.auxType = cString(b, box.body + 4, box.end).value;
+          out.auxType = p.auxType;
           break;
         case 'colr':
-          if (fourcc(b, box.body) === 'nclx') {
-            out.nclx = {
-              primaries: u16be(b, box.body + 4),
-              transfer: u16be(b, box.body + 6),
-              matrix: u16be(b, box.body + 8),
-              fullRange: (b[box.body + 10] & 0x80) !== 0,
-            };
-          } else if (['prof', 'rICC'].includes(fourcc(b, box.body))) {
-            out.icc = b.subarray(box.body + 4, box.end);
+          if (p.nclx) {
+            out.nclx = p.nclx;
+          }
+          if (p.icc) {
+            out.icc = p.icc;
           }
           break;
         default:
           break;
       }
     });
+    entry.properties = out;
     return out;
   }
 
@@ -567,6 +653,10 @@
    *   The referring items.
    */
   function referrers(h, type, id) {
+    // Charged like any other walk over the items.
+    if (h.spend) {
+      h.spend(1 + h.items.size);
+    }
     return Array.from(h.items.values()).filter((entry) =>
       (entry.refs[type] || []).includes(id),
     );

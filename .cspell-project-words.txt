@@ -2,6 +2,7 @@ acmeville
 acsp
 alph
 anmf
+auxc
 auxl
 bitdepth
 bitstream
@@ -9,8 +10,10 @@ cdsc
 colr
 deadnorth
 dimg
+fanout
 fourcc
 ftyp
+gpsxy
 hdlr
 heim
 heis
@@ -37,7 +40,9 @@ libavif
 libde
 libheif
 libvips
+longtitude
 luma
+manytiles
 mdat
 miaf
 mntr

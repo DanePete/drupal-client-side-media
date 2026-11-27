@@ -438,6 +438,13 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $exif = base64_encode(TestImages::hostileHeif('exif', 700));
     $tiles = base64_encode(TestImages::hostileHeif('grid', 8));
     $tiles64 = base64_encode(TestImages::hostileHeif('grid', 64));
+    // Re-check 2's shapes: property associations that made every reader of
+    // an item's properties pay again (46.7 s and 18.3 s before).
+    $auxc = base64_encode(TestImages::hostileHeif('auxc', 100));
+    $auxl = base64_encode(TestImages::hostileHeif('auxl', 1));
+    $fanout = base64_encode(TestImages::hostileHeif('fanout', 700));
+    $distinct = base64_encode(TestImages::hostileHeif('distinct', 125));
+    $manytiles = base64_encode(TestImages::hostileHeif('manytiles', 0));
     $grid = base64_encode(TestImages::heicGrid());
     $result = $this->runInPage(<<<JS
       (() => {
@@ -477,7 +484,18 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           };
         };
         const out = { shapes: {}, fuzz: { runs: 0, maxMs: 0, threw: [], parsed: 0 } };
-        [['iloc', bytes('$iloc')], ['iref', bytes('$iref')], ['exif', bytes('$exif')], ['grid 8 x 8', bytes('$tiles')], ['grid 64 x 64', bytes('$tiles64')]].forEach(([name, b]) => {
+        [
+          ['iloc', bytes('$iloc')],
+          ['iref', bytes('$iref')],
+          ['exif', bytes('$exif')],
+          ['grid 8 x 8', bytes('$tiles')],
+          ['grid 64 x 64', bytes('$tiles64')],
+          ['auxC named 25,500 times', bytes('$auxc')],
+          ['auxC read through auxl', bytes('$auxl')],
+          ['tile item with 178,500 associations', bytes('$fanout')],
+          ['tile item with 125 properties', bytes('$distinct')],
+          ['4,032 distinct tiles', bytes('$manytiles')],
+        ].forEach(([name, b]) => {
           ['heif', 'avif'].forEach((format) => {
             out.shapes[name + ' ' + format] = read(b, format);
           });
@@ -516,18 +534,29 @@ final class ProcessingTest extends ClientSideMediaTestBase {
         return out;
       })()
       JS);
+    // Refused while the container is read, or read and then refused when
+    // the decode is planned, or (one harmless shape) read and planned.
+    $outcomes = [
+      'iloc' => 'unreadable',
+      'iref' => 'unreadable',
+      'exif' => 'plan refused',
+      'grid 8 x 8' => 'plan refused',
+      'grid 64 x 64' => 'plan refused',
+      'auxC named 25,500 times' => 'unreadable',
+      'auxC read through auxl' => 'planned',
+      'tile item with 178,500 associations' => 'unreadable',
+      'tile item with 125 properties' => 'unreadable',
+      '4,032 distinct tiles' => 'plan refused',
+    ];
     foreach ($result['shapes'] as $name => $shape) {
       $this->assertNull($shape['threw'], $name);
       $this->assertLessThan(250, $shape['ms'], $name);
       $this->assertLessThan(250, $shape['planMs'], $name);
       $this->assertLessThan(100, $shape['heapMb'], $name);
-      if (str_starts_with($name, 'iloc') || str_starts_with($name, 'iref')) {
-        $this->assertFalse($shape['wellFormed'], "$name is refused");
-      }
-      else {
-        // Well-formed boxes; the item data is what is refused.
-        $this->assertTrue($shape['wellFormed'], $name);
-        $this->assertStringStartsWith('refused: ', (string) $shape['planned'], $name);
+      $outcome = $outcomes[preg_replace('/ (heif|avif)$/', '', $name)];
+      $this->assertSame($outcome !== 'unreadable', $shape['wellFormed'], $name);
+      if ($outcome !== 'unreadable') {
+        $this->assertSame($outcome === 'plan refused', str_starts_with((string) $shape['planned'], 'refused: '), "$name: {$shape['planned']}");
       }
     }
     $this->assertSame(600, $result['fuzz']['runs']);

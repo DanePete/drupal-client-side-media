@@ -31,6 +31,18 @@
   csm.Found = Found;
 
   const PNG_METADATA_CHUNKS = ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME'];
+
+  /**
+   * What counts as a location in an XMP packet, as MetadataStripper reads it.
+   *
+   * A property whose name speaks of GPS, latitude, longitude or altitude in
+   * any namespace (exif:GPSLatitude, DJI's drone-dji:GpsLatitude and its
+   * misspelt GpsLongtitude, drone-dji:AbsoluteAltitude), a bare lat/lon
+   * property, IPTC's LocationCreated and LocationShown, or anything that
+   * looks like a decimal-degree pair.
+   */
+  const XMP_LOCATION =
+    /[\w.-]+:(?:[\w.-]*(?:latitude|longitude|longtitude|altitude|gps)[\w.-]*|lat|lon|lng|long|LocationCreated|LocationShown)(?![\w.-])|-?\d{1,3}\.\d{4,}\s*[,;]\s*-?\d{1,3}\.\d{4,}/i;
   const MAX_IFD_ENTRIES = 1000;
 
   /**
@@ -190,8 +202,12 @@
    *   TRUE when GPS or location tags are present.
    */
   function xmpHasLocation(b) {
-    const text = new TextDecoder('latin1').decode(b);
-    return /GPS(Latitude|Longitude)|LocationCreated|LocationShown/.test(text);
+    let text = new TextDecoder('latin1').decode(b);
+    // A UTF-16 packet is read with its zero bytes taken out.
+    if (/\xfe\xff|\xff\xfe|<\0[?x]\0|\0<\0[?x]/.test(text)) {
+      text = text.replace(/\0/g, '');
+    }
+    return XMP_LOCATION.test(text);
   }
 
   /**
@@ -700,7 +716,8 @@
           startsWith(data, 0, 'XML:com.adobe.xmp\0')
         ) {
           info.found.push(Found.xmp);
-          if (xmpHasLocation(data)) {
+          // A compressed packet cannot be read, so it is assumed to hold one.
+          if (data[18] !== 0 || xmpHasLocation(data)) {
             info.found.push(Found.location);
           }
         } else {

@@ -56,6 +56,19 @@ final class MetadataStripper {
    * that resynchronises past the damage could still find metadata in it, so
    * the file is treated as not walked and re-encoded instead.
    */
+  private const XMP_LOCATION_NAME = '[\w.-]+:(?:[\w.-]*(?:latitude|longitude|longtitude|altitude|gps)[\w.-]*|lat|lon|lng|long|LocationCreated|LocationShown)';
+
+  /**
+   * What counts as a location in an XMP packet, case-insensitively.
+   *
+   * A property whose name speaks of GPS, latitude, longitude or altitude in
+   * any namespace (exif:GPSLatitude, DJI's drone-dji:GpsLatitude and its
+   * misspelt GpsLongtitude, drone-dji:AbsoluteAltitude, Camera:GPSXYAccuracy),
+   * a bare lat/lon property, IPTC's LocationCreated and LocationShown, or
+   * anything that looks like a decimal-degree pair.
+   */
+  private const XMP_LOCATION = '#' . self::XMP_LOCATION_NAME . '(?![\w.-])|-?\d{1,3}\.\d{4,}\s*[,;]\s*-?\d{1,3}\.\d{4,}#i';
+
   private const TAIL_SIGNATURES = [
     'jpeg' => ["Exif\x00\x00", 'http://ns.adobe.com/', "Photoshop 3.0\x00"],
     'png' => ['eXIf', 'tEXt', 'zTXt', 'iTXt'],
@@ -118,10 +131,10 @@ final class MetadataStripper {
    *   An EXIF orientation to keep (2 to 8) in a minimal EXIF block that holds
    *   nothing else, so the picture still displays upright; 1 to keep none.
    * @param bool $location_only
-   *   Remove only location: GPS coordinates in EXIF are zeroed in place, XMP
-   *   that records a location is dropped, multi-picture extras (which carry
-   *   their own GPS) are dropped, and everything else, such as creator and
-   *   rights data, is kept.
+   *   Remove only coordinates: the GPS directory in EXIF is zeroed in place,
+   *   XMP location properties are blanked out (see removeXmpLocation()),
+   *   multi-picture extras (which carry their own GPS) are dropped, and
+   *   everything else, such as creator, rights and textual places, is kept.
    *
    * @return string|null
    *   The cleaned file, or NULL when the format is not supported or its
@@ -457,7 +470,7 @@ final class MetadataStripper {
       if (!$location_only) {
         return NULL;
       }
-      return $located ? self::removeXmpLocation($payload) : $payload;
+      return self::locationOnlyXmp($payload, $located);
     }
     if ($marker === 0xE2 && str_starts_with($payload, "MPF\x00")) {
       // Multi-picture extras carry their own EXIF and GPS: dropped in every
@@ -526,11 +539,14 @@ final class MetadataStripper {
         }
         elseif ($type === 'iTXt' && str_starts_with($data, "XML:com.adobe.xmp\x00")) {
           $found[] = MetadataReport::XMP;
-          $located = self::xmpHasLocation($data);
+          // A compressed packet cannot be read here, so it is assumed to hold
+          // a location, and never kept by location-only cleaning.
+          $compressed = ($data[18] ?? "\x00") !== "\x00";
+          $located = $compressed || self::xmpHasLocation($data);
           if ($located) {
             $found[] = MetadataReport::LOCATION;
           }
-          $keep = $location_only ? ($located ? self::removeXmpLocation($data) : $data) : NULL;
+          $keep = $location_only && !$compressed ? self::locationOnlyXmp($data, $located) : NULL;
         }
         else {
           $found[] = MetadataReport::TEXT;
@@ -632,7 +648,7 @@ final class MetadataStripper {
         if ($located) {
           $found[] = MetadataReport::LOCATION;
         }
-        $kept_xmp = $location_only ? ($located ? self::removeXmpLocation($data) : $data) : NULL;
+        $kept_xmp = $location_only ? self::locationOnlyXmp($data, $located) : NULL;
         if ($write && $kept_xmp !== NULL) {
           $body .= $fourcc . pack('V', strlen($kept_xmp)) . $kept_xmp . (strlen($kept_xmp) & 1 ? "\x00" : '');
           $xmp_kept = TRUE;
@@ -889,38 +905,75 @@ final class MetadataStripper {
   }
 
   /**
+   * What location-only cleaning keeps of an XMP packet, if anything.
+   *
+   * @param string $xmp
+   *   The packet, with whatever header its container puts before it.
+   * @param bool $located
+   *   Whether xmpHasLocation() found a location in it.
+   *
+   * @return string|null
+   *   The packet to keep, or NULL to drop it.
+   */
+  private static function locationOnlyXmp(string $xmp, bool $located): ?string {
+    // Extended XMP splits one packet across segments, so a property can
+    // straddle two of them, and a UTF-16 packet does not match the patterns
+    // below: neither is edited, both are dropped.
+    if (str_starts_with($xmp, 'http://ns.adobe.com/xmp/extension/') || self::isUtf16($xmp)) {
+      return NULL;
+    }
+    return $located ? self::removeXmpLocation($xmp) : $xmp;
+  }
+
+  /**
    * Removes the location from an XMP packet, keeping everything else.
    *
-   * The GPS properties (exif:GPS*) and IPTC's LocationCreated and
-   * LocationShown are removed, as attributes or as elements, and replaced
-   * with spaces of the same length, so the packet keeps its size and stays
-   * well-formed XML. Creator, rights, captions and the rest are untouched.
+   * Every property XMP_LOCATION_NAME matches, case-insensitively and in any
+   * namespace, is removed, as an attribute or as an element, and replaced with
+   * spaces of the same length, so the packet keeps its size and stays
+   * well-formed XML. Namespace declarations are left alone. Creator, rights,
+   * captions and textual places (photoshop:City, Iptc4xmpCore:Location) are
+   * untouched. If anything that looks like a location remains, such as a
+   * decimal-degree pair under another name, the whole packet must go.
    *
    * @return string|null
    *   The packet without its location, or NULL when a location is still
-   *   recognizable after that, in which case the whole packet must go.
+   *   recognizable after that.
    */
   private static function removeXmpLocation(string $xmp): ?string {
     $blank = static fn(array $m): string => str_repeat(' ', strlen($m[0]));
-    $property = '[\w.-]+:(?:GPS\w*|LocationCreated|LocationShown)';
+    $name = '(' . self::XMP_LOCATION_NAME . ')(?=[\s/>])';
     $patterns = [
-      // Elements, with content or empty.
-      '#<(' . $property . ')\b[^>]*?/>#s',
-      '#<(' . $property . ')\b[^>]*>.*?</\1\s*>#s',
+      // Elements, empty or with content.
+      '#<' . $name . '[^>]*?/>#si',
+      '#<' . $name . '[^>]*>.*?</\1\s*>#si',
       // Attributes, in either quote style.
-      '#\s' . $property . '\s*=\s*(?:"[^"]*"|\'[^\']*\')#',
+      '#\s(?!xmlns:)' . self::XMP_LOCATION_NAME . '\s*=\s*(?:"[^"]*"|\'[^\']*\')#i',
     ];
     foreach ($patterns as $pattern) {
       $xmp = (string) preg_replace_callback($pattern, $blank, $xmp);
     }
-    return self::xmpHasLocation($xmp) ? NULL : $xmp;
+    // What is left of the namespace declarations may still name a GPS
+    // namespace; only property names and values count now.
+    $rest = (string) preg_replace('#\sxmlns:[\w.-]+\s*=\s*(?:"[^"]*"|\'[^\']*\')#', '', $xmp);
+    return self::xmpHasLocation($rest) ? NULL : $xmp;
   }
 
   /**
-   * Whether an XMP packet records GPS coordinates.
+   * Whether an XMP packet records a location.
    */
   private static function xmpHasLocation(string $xmp): bool {
-    return (bool) preg_match('/GPS(Latitude|Longitude)|LocationCreated|LocationShown/', $xmp);
+    if (self::isUtf16($xmp)) {
+      $xmp = str_replace("\x00", '', $xmp);
+    }
+    return (bool) preg_match(self::XMP_LOCATION, $xmp);
+  }
+
+  /**
+   * Whether an XMP packet is encoded in UTF-16.
+   */
+  private static function isUtf16(string $xmp): bool {
+    return str_contains($xmp, "\xFE\xFF") || str_contains($xmp, "\xFF\xFE") || (bool) preg_match('#<\x00[?x]\x00|\x00<\x00[?x]#', $xmp);
   }
 
   /**

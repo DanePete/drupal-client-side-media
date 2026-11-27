@@ -84,7 +84,7 @@ final class ClientSideMediaCommands extends DrushCommands {
   #[CLI\Help(description: 'Finds stored JPEG, PNG and WebP files that still carry GPS or other metadata. With --strip it shows what would be cleaned; add --no-dry-run to clean them, without re-encoding. Files are only cleaned when every field using them removes metadata, unless --ignore-field-settings. Originals are copied to a backup directory first, and image style derivatives are flushed. Remote stream wrappers are skipped.')]
   #[CLI\Option(name: 'strip', description: 'Clean the files found: a dry run unless --no-dry-run is given.')]
   #[CLI\Option(name: 'dry-run', description: 'Show what would change without writing. On by default; --no-dry-run writes.')]
-  #[CLI\Option(name: 'location-only', description: 'Only touch files with a location, and remove only the location, keeping creator and rights data.')]
+  #[CLI\Option(name: 'location-only', description: 'Only touch files with coordinates, and remove only those: EXIF GPS, and XMP GPS, latitude, longitude and altitude properties in any namespace (DJI drones included). Creator, rights and textual places such as photoshop:City and Iptc4xmpCore:Location are kept.')]
   #[CLI\Option(name: 'ignore-field-settings', description: 'Clean files even when a field using them keeps metadata or is not processed, or nothing uses them.')]
   #[CLI\Option(name: 'backup-dir', description: 'Where to copy originals before cleaning: private:// or a directory outside the web root. Defaults to private://client_side_media/backups/<date>. The copies keep their metadata; delete them once checked.')]
   #[CLI\Option(name: 'no-backup', description: 'Do not keep originals.')]

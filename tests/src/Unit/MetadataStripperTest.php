@@ -265,6 +265,63 @@ final class MetadataStripperTest extends UnitTestCase {
   }
 
   /**
+   * Location-only removal finds vendor GPS forms and keeps textual places.
+   *
+   * DJI drones write drone-dji:GpsLatitude and a misspelt GpsLongtitude, and
+   * their altitudes; mapping software adds Camera:GPS* and bare geo:lat. All
+   * go, whatever their case. A town or a place name stays.
+   */
+  public function testLocationOnlyVendorForms(): void {
+    $xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+      . '<rdf:Description xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" xmlns:Camera="http://pix4d.com/camera/1.0/"'
+      . ' xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+      . ' xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"'
+      . ' drone-dji:GpsLatitude="45.1234567" drone-dji:GpsLongtitude="-93.7654321" drone-dji:AbsoluteAltitude="+312.45"'
+      . ' drone-dji:RelativeAltitude="+60.10" drone-dji:FlightYawDegree="+10.50" Camera:GPSXYAccuracy="1.5"'
+      . ' photoshop:City="Acmeville" Iptc4xmpCore:Location="Northwind harbour">'
+      . '<geo:lat>45.12</geo:lat><geo:LONG>-93.76</geo:LONG><drone-dji:gpsSTATUS/>'
+      . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Northwind Aerial</rdf:li></rdf:Alt></dc:rights>'
+      . '</rdf:Description></rdf:RDF></x:xmpmeta>';
+    $jpeg = TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $xmp)]);
+    $this->assertTrue($this->stripper->inspect($jpeg)->hasLocation(), 'The drone XMP is seen as a location.');
+    $clean = (string) $this->stripper->strip($jpeg, 1, TRUE);
+    $this->assertFalse($this->stripper->inspect($clean)->hasLocation());
+    foreach (['Gps', 'gps', 'Altitude', '45.12', '93.76', 'GPSXY', 'geo:lat', 'LONG>'] as $gone) {
+      $this->assertStringNotContainsString($gone, $clean, $gone);
+    }
+    $kept_parts = [
+      'FlightYawDegree',
+      'photoshop:City="Acmeville"',
+      'Iptc4xmpCore:Location="Northwind harbour"',
+      '© Northwind Aerial',
+      'xmlns:drone-dji',
+    ];
+    foreach ($kept_parts as $kept) {
+      $this->assertStringContainsString($kept, $clean, $kept);
+    }
+    $this->assertSame(strlen($jpeg), strlen($clean));
+
+    // Coordinates under a name nothing recognizes: the whole packet goes.
+    $hidden = str_replace('photoshop:City="Acmeville"', 'photoshop:City="45.123456, -93.765432"', $xmp);
+    $jpeg = TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $hidden)]);
+    $clean = (string) $this->stripper->strip($jpeg, 1, TRUE);
+    $this->assertStringNotContainsString('45.123456', $clean);
+    $this->assertStringNotContainsString('Northwind Aerial', $clean, 'The packet is dropped whole.');
+
+    // Extended XMP, which can split a property across segments, and a UTF-16
+    // packet are never edited: under location-only both are dropped.
+    $extended = TestImages::segment(0xE1, "http://ns.adobe.com/xmp/extension/\x00" . str_repeat('A', 32) . pack('NN', 60, 0) . '<rdf:Description exif:GPSLatitude="45,7N"/>');
+    $utf16 = TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00\xFF\xFE" . mb_convert_encoding(TestImages::xmp(TRUE), 'UTF-16LE', 'UTF-8'));
+    foreach (['extended' => $extended, 'UTF-16' => $utf16] as $label => $segment) {
+      $jpeg = TestImages::withSegments(TestImages::jpeg(16, 16), [$segment]);
+      $this->assertTrue($this->stripper->inspect($jpeg)->hasLocation(), $label);
+      $clean = (string) $this->stripper->strip($jpeg, 1, TRUE);
+      $this->assertStringNotContainsString('http://ns.adobe.com/', $clean, $label);
+      $this->assertFalse($this->stripper->inspect($clean)->hasLocation(), $label);
+    }
+  }
+
+  /**
    * Cleaning is checked with readers other than the module's own.
    *
    * PHP's EXIF reader, and the plain bytes of every marker the fixtures

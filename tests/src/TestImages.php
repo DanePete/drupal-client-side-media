@@ -401,10 +401,12 @@ final class TestImages {
    * re-review: overlapping extents that copy the file hundreds of times.
    *
    * @param string $shape
-   *   The shape: 'iloc', 'iref', 'exif' or 'grid'.
+   *   The shape: 'iloc', 'iref', 'exif', 'grid', 'auxc', 'auxl', 'fanout',
+   *   'distinct' or 'manytiles'.
    * @param int $count
    *   Items for 'iloc', reference boxes for 'iref', EXIF items for 'exif',
-   *   tiles per side for 'grid'.
+   *   tiles per side for 'grid', runs of 255 associations for 'auxc' and
+   *   'fanout', property boxes for 'distinct'.
    */
   public static function hostileHeif(string $shape, int $count): string {
     $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
@@ -428,6 +430,94 @@ final class TestImages {
       return $ftyp . $full('meta', 0, $hdlr . $pitm . $full('iref', 0, $refs));
     }
 
+    $hvcc = "\x01\x01" . pack('N', 0x60000000) . "\xB0\x00\x00\x00\x00\x00" . chr(93) . "\xF0\x00\xFC\xFD\xF8\xF8\x00\x00\x0F\x00";
+    if (in_array($shape, ['auxc', 'auxl', 'fanout', 'distinct'], TRUE)) {
+      // Re-check 2: property associations that make every reader of an
+      // item's properties pay again. 'auxc': the primary names a 1 MB auxC
+      // box $count x 255 times. 'auxl': an alpha item, read through the
+      // primary's auxl references, names that box once. 'fanout': a 64 x 64
+      // grid whose tiles all name one item that has $count x 255
+      // associations to one cheap box. 'distinct': that item has $count
+      // different property boxes instead.
+      $props = $full('ispe', 0, pack('NN', 4032, 3024)) . $box('hvcC', $hvcc);
+      $grid = $shape === 'fanout' || $shape === 'distinct';
+      if ($shape === 'auxc' || $shape === 'auxl') {
+        $props .= $full('auxC', 0, str_repeat('u', 1024 * 1024));
+      }
+      elseif ($shape === 'fanout') {
+        $props .= $box('irot', "\x00");
+      }
+      else {
+        for ($i = 0; $i < $count; $i++) {
+          $props .= $box('irot', chr($i & 3));
+        }
+      }
+      $ipco = $box('ipco', $props);
+      // Property indexes: 1 ispe, 2 hvcC, 3 auxC or the first irot.
+      $entries = [];
+      $repeat = static fn(int $id, int $times, int $index): array => array_fill(0, $times, pack('n', $id) . chr(255) . str_repeat(chr($index), 255));
+      if ($shape === 'auxc') {
+        $entries = array_merge([pack('n', 1) . "\x02\x81\x82"], $repeat(1, $count, 3));
+      }
+      elseif ($shape === 'auxl') {
+        $entries = [pack('n', 1) . "\x02\x81\x82", pack('n', 2) . "\x02\x81\x03"];
+      }
+      elseif ($shape === 'fanout') {
+        $entries = array_merge([pack('n', 1) . "\x01\x81", pack('n', 2) . "\x02\x81\x82"], $repeat(2, $count, 3));
+      }
+      else {
+        $indexes = '';
+        for ($i = 0; $i < min($count, 125); $i++) {
+          $indexes .= chr(3 + $i);
+        }
+        $entries = [pack('n', 1) . "\x01\x81", pack('n', 2) . chr(2 + strlen($indexes)) . "\x81\x82" . $indexes];
+      }
+      $ipma = $full('ipma', 0, pack('N', count($entries)) . implode('', $entries));
+      $types = [1 => $grid ? 'grid' : 'hvc1', 2 => 'hvc1'];
+      $infe = '';
+      foreach ($types as $id => $type) {
+        $infe .= $full('infe', 2, pack('nn', $id, 0) . $type . "\x00");
+      }
+      $iinf = $full('iinf', 0, pack('n', 2) . $infe);
+      $iref = $grid
+        ? $full('iref', 0, $box('dimg', pack('nn', 1, 4096) . str_repeat(pack('n', 2), 4096)))
+        : $full('iref', 0, $box('auxl', pack('nnn', 2, 1, 1)));
+      $iloc = $full('iloc', 1, "\x44\x00" . pack('n', 1) . pack('nnnn', 1, 1, 0, 1) . pack('NN', 0, 8));
+      $idat = $box('idat', "\x00\x00\x3F\x3F" . pack('nn', 4032, 3024));
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $iinf . $iloc . $iref . $box('iprp', $ipco . $ipma) . $idat);
+    }
+
+    if ($shape === 'manytiles') {
+      // A legal-looking 64 x 63 grid of distinct tiles, each with 31
+      // properties and 12 bytes of data: no duplicate and no cap is broken,
+      // so only the shared work budget, now charged for properties too,
+      // stops the per-tile reading.
+      $props = $full('ispe', 0, pack('NN', 4096, 4032)) . $full('ispe', 0, pack('NN', 64, 64)) . $box('hvcC', $hvcc);
+      for ($i = 0; $i < 29; $i++) {
+        $props .= $box('auxC', "\x00\x00\x00\x00urn:" . $i . "\x00");
+      }
+      $tile_props = "\x02\x03";
+      for ($i = 0; $i < 29; $i++) {
+        $tile_props .= chr(4 + $i);
+      }
+      $infe = $full('infe', 2, pack('nn', 1, 0) . 'grid' . "\x00");
+      $entries = pack('n', 1) . "\x01\x01";
+      $locations = pack('nnnn', 1, 1, 0, 1) . pack('NN', 0, 8);
+      $ids = '';
+      for ($id = 2; $id <= 4033; $id++) {
+        $infe .= $full('infe', 2, pack('nn', $id, 0) . 'hvc1' . "\x00");
+        $entries .= pack('n', $id) . chr(strlen($tile_props)) . $tile_props;
+        $locations .= pack('nnnn', $id, 1, 0, 1) . pack('NN', 0, 8);
+        $ids .= pack('n', $id);
+      }
+      $iinf = $full('iinf', 0, pack('n', 4033) . $infe);
+      $iloc = $full('iloc', 1, "\x44\x00" . pack('n', 4033) . $locations);
+      $iref = $full('iref', 0, $box('dimg', pack('nn', 1, 4032) . $ids));
+      $ipma = $full('ipma', 0, pack('N', 4033) . $entries);
+      $idat = $box('idat', "\x00\x00\x3E\x3F" . pack('nn', 4096, 4032));
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $iinf . $iloc . $iref . $box('iprp', $box('ipco', $props) . $ipma) . $idat);
+    }
+
     // 'exif': $count EXIF items describing the primary, each made of 256
     // extents that span the whole file, in a 2 MB file. 'grid': a $count x
     // $count grid whose every tile is the same item of 256 whole-file
@@ -435,7 +525,6 @@ final class TestImages {
     // they would make the reader copy are hostile.
     $grid = $shape === 'grid';
     $target = $grid ? 100 * 1024 : 2 * 1024 * 1024;
-    $hvcc = "\x01\x01" . pack('N', 0x60000000) . "\xB0\x00\x00\x00\x00\x00" . chr(93) . "\xF0\x00\xFC\xFD\xF8\xF8\x00\x00\x0F\x00";
     $build = static function (int $length) use ($box, $full, $ftyp, $hdlr, $pitm, $grid, $count, $hvcc): string {
       $whole = str_repeat(pack('NN', 0, $length), 256);
       if ($grid) {

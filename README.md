@@ -447,13 +447,25 @@ overall deadline, falling back to the original.
   - Files are written through Drupal's file system service, with the site's
     permissions, and checked to still decode. Image style derivatives of
     each changed file are flushed.
-  - `--location-only` removes only the location: the GPS directory inside
-    the EXIF is zeroed in place; in XMP, the `exif:GPS*` properties and
-    IPTC's `LocationCreated` and `LocationShown` are blanked out, keeping the
-    packet's size and every other property (creator, rights, captions); and
-    multi-picture extras, which carry GPS of their own, are dropped. Comments,
-    IPTC and the rest of the EXIF stay. An XMP packet whose location cannot
-    be isolated that way is dropped whole.
+  - `--location-only` removes only coordinates and keeps the rest:
+    - EXIF: the GPS directory is zeroed in place; the camera, date, creator
+      and rights stay.
+    - XMP: every property whose name speaks of GPS, latitude, longitude or
+      altitude, in any namespace and any case, is blanked out: `exif:GPS*`,
+      DJI's `drone-dji:GpsLatitude`, `GpsLongitude` (and the misspelt
+      `GpsLongtitude`), `AbsoluteAltitude` and `RelativeAltitude`,
+      `Camera:GPS*`, bare `geo:lat`/`geo:long`, and IPTC's `LocationCreated`
+      and `LocationShown`. The packet keeps its size, and creator, rights,
+      captions and every other property stay.
+    - **Textual places stay:** `photoshop:City`, `State` and `Country`,
+      `Iptc4xmpCore:Location` and `CountryCode`. Remove them with a full
+      `--strip` if they matter.
+    - An XMP packet in which anything coordinate-shaped remains afterwards
+      (such as a decimal-degree pair under another name) is dropped whole, as
+      are extended XMP segments, UTF-16 packets and compressed PNG XMP, which
+      are not edited.
+    - Multi-picture extras, which carry GPS of their own, are dropped.
+      Comments and IPTC stay.
   - It works in batches of file IDs (`--batch-size`), and `--limit` stops
     early. Remote stream wrappers are skipped.
 
