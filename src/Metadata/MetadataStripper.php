@@ -101,19 +101,48 @@ final class MetadataStripper {
    * (CR, LF and no-break spaces included, which xmpHasCoordinateValue()
    * turns into plain spaces first) and of a CDATA wrapper. It must be
    * exactly one of:
-   * - a decimal-degree pair, each number with 3 to 20 decimals and an
-   *   optional sign, separated by a comma or semicolon (up to 32 whitespace
-   *   characters either side) or by 1 to 64 whitespace characters;
+   * - a decimal-degree pair, each number with 3 to 20 decimals, an optional
+   *   sign, and an optional degree sign or "deg"/"degrees" and hemisphere
+   *   letter after it, separated by a comma or semicolon (up to 32
+   *   whitespace characters either side) or by 1 to 64 whitespace
+   *   characters, and optionally followed by an altitude (a number, "m"
+   *   optional) with the same kind of separator;
+   * - the same with decimal commas, when the separator is a semicolon;
    * - XMP's GPSCoordinate, DDD,MM.mmmmN or DDD,MM,SSN, alone or as a pair;
    * - WKT, POINT(x y) or POINT Z (x y z);
-   * - a pair in brackets, [x, y] or (x, y).
-   * Each pair must be plausible: both numbers at most 180, one at most 90.
-   * So a rectangle or a list of numbers (Windows face regions, Camera Raw
-   * settings) is not a coordinate, and nor is a pair inside longer text.
-   * Every quantifier inside a value is bounded; the trimming is possessive,
-   * and a value can only start at a delimiter, so the match is linear.
+   * - a pair in brackets, [x, y] or (x, y);
+   * - a JSON object of exactly a latitude ("lat", "latitude") and a
+   *   longitude ("lng", "lon", "long", "longitude"), and optionally an
+   *   altitude ("alt", "altitude", "elevation", "ele", "height"), in any
+   *   order, numbers quoted or not.
+   * Each pair must be plausible: both numbers at most 180, one at most 90 (in
+   * JSON, the latitude at most 90). So a rectangle or a list of numbers is
+   * not a coordinate, and nor is a pair inside longer text. Every
+   * quantifier inside a value is bounded; the trimming is possessive, and a
+   * value can only start at a delimiter, so the match is linear. The
+   * browser's copy in csm.core.js is generated from the same parts.
    */
-  private const XMP_COORDINATE_VALUE = '/(?:^|[>"\'])[ \t\r\n]*+(?:<!\[CDATA\[[ \t\r\n]*+)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\))[ \t\r\n]*+(?:\]\]>[ \t\r\n]*+)?(?=[<"\']|\z)/i';
+  private const XMP_COORDINATE_VALUE = '/(?:^|[>"\'])[ \t\r\n]*+(?:<!\[CDATA\[[ \t\r\n]*+)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?|(?:[-+]?(?:0?[0-8]?\d,\d{3,20}|0?90,0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?(?:(?:1[0-7]\d|0?\d{1,2}),\d{3,20}|180,0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2}),\d{3,20}|180,0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?(?:0?[0-8]?\d,\d{3,20}|0?90,0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?\d{1,6}(?:,\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\xC2?\xB0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\)|\{[ \t\r\n]{0,8}(?:"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?(?:[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?)?|"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?(?:[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?)?|"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?|"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?|"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?|"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?)[ \t\r\n]{0,8}\})[ \t\r\n]*+(?:\]\]>[ \t\r\n]*+)?(?=[<"\']|\z)/i';
+
+  /**
+   * Camera Raw's namespace, whose values are never coordinates.
+   *
+   * Develop settings hold pairs of decimals (crs:ReferencePoint, focal
+   * ranges) that read as degrees. A location name still counts in it.
+   */
+  private const CRS_NAMESPACE = 'http://ns.adobe.com/camera-raw-settings/1.0/';
+
+  /**
+   * The most coordinate values skipped for their namespace in one packet.
+   *
+   * A packet with more is treated as holding a location.
+   */
+  public const XMP_MAX_EXEMPT = 64;
+
+  /**
+   * How far back the element that owns a value is looked for, in bytes.
+   */
+  private const XMP_OWNER_WINDOW = 8192;
 
   /**
    * The largest XMP packet examined for a location.
@@ -1072,21 +1101,156 @@ final class MetadataStripper {
    * no-break space becomes one.
    */
   private static function xmpHasCoordinateValue(string $xmp): bool {
-    if (str_contains($xmp, '&#')) {
-      $xmp = preg_replace_callback('/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/', static function (array $match): string {
-        $code = isset($match[2]) ? (int) $match[2] : (int) hexdec($match[1]);
-        return $code < 128 ? chr($code) : ($code === 160 ? "\xC2\xA0" : $match[0]);
-      }, $xmp);
-      if ($xmp === NULL) {
-        // The references could not be read: assume the worst.
+    $xmp = self::xmpValueText($xmp);
+    if ($xmp === NULL) {
+      // The references could not be read: assume the worst.
+      return TRUE;
+    }
+    $exempt = NULL;
+    $skipped = 0;
+    $offset = 0;
+    while (($found = preg_match(self::XMP_COORDINATE_VALUE, $xmp, $match, PREG_OFFSET_CAPTURE, $offset)) === 1) {
+      $at = $match[0][1];
+      $exempt ??= self::exemptPrefixes($xmp);
+      if (!self::ownerIsExempt($xmp, $at, $exempt) || ++$skipped > self::XMP_MAX_EXEMPT) {
         return TRUE;
       }
+      $offset = $at + strlen($match[0][0]);
     }
-    // A no-break space (UTF-8, or a lone byte from a UTF-16 packet whose
-    // zero bytes were taken out) separates like a space.
-    $xmp = str_replace(["\xC2\xA0", "\xA0"], ' ', $xmp);
     // A pattern that fails to run (FALSE) counts as a match.
-    return preg_match(self::XMP_COORDINATE_VALUE, $xmp) !== 0;
+    return $found === FALSE;
+  }
+
+  /**
+   * An XMP packet as its values read, for the coordinate check.
+   *
+   * Character references to ASCII characters, &quot; and &apos; are read
+   * (the XMP Toolkit writes a line break in an attribute as &#xA;), a
+   * reference to a no-break space or a degree sign becomes its UTF-8 bytes,
+   * and a no-break space (UTF-8, or a lone byte from a UTF-16 packet whose
+   * zero bytes were taken out) becomes a plain space.
+   *
+   * @return string|null
+   *   The text, or NULL when the references could not be read.
+   */
+  private static function xmpValueText(string $xmp): ?string {
+    if (str_contains($xmp, '&')) {
+      $xmp = preg_replace_callback('/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));|&(quot|apos);/i', static function (array $match): string {
+        if (isset($match[3])) {
+          return strtolower($match[3]) === 'quot' ? '"' : "'";
+        }
+        $code = isset($match[2]) && $match[2] !== '' ? (int) $match[2] : (int) hexdec($match[1] ?? '0');
+        return match (TRUE) {
+          $code < 128 => chr($code),
+          $code === 160 => "\xC2\xA0",
+          $code === 176 => "\xC2\xB0",
+          default => $match[0],
+        };
+      }, $xmp);
+      if ($xmp === NULL) {
+        return NULL;
+      }
+    }
+    return str_replace(["\xC2\xA0", "\xA0"], ' ', $xmp);
+  }
+
+  /**
+   * The prefixes a packet binds to Camera Raw's namespace, anywhere in it.
+   *
+   * @return array<string, true>
+   *   The prefixes, as keys.
+   */
+  private static function exemptPrefixes(string $xmp): array {
+    $prefixes = [];
+    if (preg_match_all('#xmlns:([^ \t\r\n=/<>"\']{1,128})[ \t\r\n]*=[ \t\r\n]*["\']' . preg_quote(self::CRS_NAMESPACE, '#') . '["\']#', $xmp, $matches)) {
+      foreach ($matches[1] as $prefix) {
+        $prefixes[$prefix] = TRUE;
+      }
+    }
+    return $prefixes;
+  }
+
+  /**
+   * Whether the value starting at a delimiter belongs to an exempt namespace.
+   *
+   * For an attribute value, the attribute's name; for an element's text or a
+   * list item, the nearest enclosing element that is not one of RDF's own
+   * (rdf:li, rdf:Seq and the like), found by walking back over the tags
+   * within XMP_OWNER_WINDOW bytes and stepping over closed siblings. A
+   * value whose owner cannot be found that way is not exempt.
+   *
+   * @param string $xmp
+   *   The packet, as xmpValueText() returns it.
+   * @param int $at
+   *   The offset of the value's delimiter.
+   * @param array<string, true> $prefixes
+   *   From exemptPrefixes().
+   */
+  private static function ownerIsExempt(string $xmp, int $at, array $prefixes): bool {
+    if ($prefixes === []) {
+      return FALSE;
+    }
+    $delimiter = $xmp[$at] ?? '';
+    if ($delimiter === '"' || $delimiter === "'") {
+      // An attribute, name = "value": up to 64 whitespace characters either
+      // side of the '='.
+      $k = $at - 1 - min(64, strspn(strrev(substr($xmp, max(0, $at - 64), min($at, 64))), " \t\r\n"));
+      if ($k < 0 || $xmp[$k] !== '=') {
+        return FALSE;
+      }
+      $end = $k - min(64, strspn(strrev(substr($xmp, max(0, $k - 64), min($k, 64))), " \t\r\n"));
+      $length = strspn(strrev(substr($xmp, max(0, $end - 129), min($end, 129))), self::nameBytes());
+      return $length > 0 && $length <= 128 && self::prefixIsExempt(substr($xmp, $end - $length, $length), $prefixes);
+    }
+    if ($delimiter !== '>') {
+      return FALSE;
+    }
+    $floor = max(0, $at - self::XMP_OWNER_WINDOW + 1);
+    $window = substr($xmp, $floor, $at - $floor + 1);
+    if (!preg_match_all('/<[^<>]*>/', $window, $tags, PREG_OFFSET_CAPTURE)) {
+      return FALSE;
+    }
+    $tags = $tags[0];
+    $last = $tags[count($tags) - 1];
+    if ($last[1] + strlen($last[0]) !== strlen($window)) {
+      // The delimiter does not close a tag.
+      return FALSE;
+    }
+    $depth = 0;
+    for ($i = count($tags) - 1; $i >= 0; $i--) {
+      $tag = $tags[$i][0];
+      $second = $tag[1];
+      if ($second === '!' || $second === '?' || str_ends_with($tag, '/>')) {
+        // A comment, CDATA, a processing instruction, or an empty sibling.
+        continue;
+      }
+      if ($second === '/') {
+        $depth++;
+        continue;
+      }
+      if ($depth > 0) {
+        $depth--;
+        continue;
+      }
+      $name = substr($tag, 1, strcspn($tag, " \t\r\n/>", 1));
+      if (!str_starts_with($name, 'rdf:')) {
+        return self::prefixIsExempt($name, $prefixes);
+      }
+    }
+    return FALSE;
+  }
+
+  /**
+   * Whether a qualified name's prefix is one of the exempt ones.
+   *
+   * @param string $name
+   *   The name.
+   * @param array<string, true> $prefixes
+   *   From exemptPrefixes().
+   */
+  private static function prefixIsExempt(string $name, array $prefixes): bool {
+    $colon = strpos($name, ':');
+    return $colon !== FALSE && isset($prefixes[substr($name, 0, $colon)]);
   }
 
   /**

@@ -466,32 +466,50 @@ overall deadline, falling back to the original.
       packet in which any value is still a coordinate is dropped whole. A
       value is an attribute value, an element's text or a list item, trimmed
       of whitespace (any amount, line breaks and no-break spaces included)
-      and of a CDATA wrapper. It counts only when the whole value is exactly
-      one coordinate, in one of these notations:
-      - a pair of decimal degrees with 3 to 20 decimals each and optional
-        signs (`45.523,-122.677`, about 100 m, or
-        `45.523100000000005,-122.67650000000001` as software prints floats),
-        separated by a comma or semicolon or by whitespace alone (GeoRSS's
-        `45.5231 -122.6765`);
-      - XMP's own GPS form (`45,31.3860N`, `45,31,23N`), alone or as a pair;
-      - WKT, `POINT(-122.6765 45.5231)` or `POINT Z (… … height)`;
-      - a pair in brackets, `[45.5231, -122.6765]` or `(45.5231; -122.6765)`.
+      and of a CDATA wrapper, with character references read (`&#xA;`,
+      `&#xB0;`, `&quot;`). It counts only when the whole value is exactly one
+      coordinate in one of these notations, and nothing else:
+      - a pair of decimal degrees, 3 to 20 decimals each, separated by a
+        comma or semicolon or by whitespace alone: `45.523,-122.677`,
+        `45.5231 -122.6765` (GeoRSS),
+        `45.523100000000005,-122.67650000000001` (as software prints floats);
+      - with a sign, or a degree sign, `deg` or `degrees`, or a hemisphere
+        letter after each number: `45.5231N, 122.6765W`,
+        `45.5231°, -122.6765°`, `45.5231 deg, -122.6765 deg`;
+      - with decimal commas when the separator is a semicolon:
+        `45,5231; -122,6765`;
+      - any of the above followed by an altitude: `45.5231,-122.6765,120.5`;
+      - XMP's own GPS form, alone or as a pair: `45,31.3860N`, `45,31,23N`;
+      - WKT: `POINT(-122.6765 45.5231)`, `POINT Z (… … height)`;
+      - a pair in brackets: `[45.5231, -122.6765]`, `(45.5231; -122.6765)`;
+      - a JSON object of exactly a latitude (`lat`, `latitude`), a longitude
+        (`lng`, `lon`, `long`, `longitude`) and optionally an altitude (`alt`,
+        `altitude`, `elevation`, `ele`, `height`), in any order:
+        `{"lat":45.5231,"lng":-122.6765}`.
 
-      The numbers must be plausible degrees: both at most 180, one at most
-      90. Character references (`&#xA;` for a line break) are read as XMP
-      readers read them. So a rectangle or a list of numbers is not a
-      coordinate: Windows face regions (`MPReg:Rectangle`), Camera Raw's
-      number lists, MWG face areas, version numbers, dates, document IDs and
-      Lightroom brush dabs (`d 0.395604 0.488372`) keep their packet. Nor is
-      a pair inside longer text (`seen at 45.523,-122.677 today`), which is
-      prose: see below.
+      The numbers must be plausible degrees: both at most 180 and one at
+      most 90 (in JSON, the latitude at most 90).
+    - **One namespace is exempt from the safety net:** Camera Raw's
+      (`http://ns.adobe.com/camera-raw-settings/1.0/`, usually `crs:`), whose
+      develop settings hold pairs of decimals such as `crs:ReferencePoint`.
+      It is recognized by its URI, under whatever prefix a packet binds to
+      it anywhere in the packet. Its values are skipped: an attribute's,
+      and an element's text or list items, up to 8 KB inside the element.
+      A packet with more than 64 such values is dropped. A location *name*
+      still counts in it, as in every namespace.
+    - **Out of scope under other names:** prose, and every other notation.
+      Examples include a pair inside longer text (`seen at 45.523,-122.677
+      today`), a JSON object with any other key, a rectangle or list of more
+      numbers (Windows face regions, MWG areas), and numbers with more than
+      20 decimals. Version numbers, dates, document IDs and Lightroom brush
+      dabs (`d 0.395604 0.488372`) are not taken for coordinates either.
     - Extended XMP segments, UTF-16 packets, compressed PNG XMP, packets over
       1 MB and packets that name a location word more than 1,024 times are
       not edited either: they are dropped.
-    - **It targets structured location data, not prose.** A caption or
-      description that gives a place in words or numbers (*"lat 45.52 lon
-      -122.67"*), or a value with a pair inside other text, is free text and
-      stays. Only a full `--strip`, which removes
+    - **It targets structured location data, not prose.** Location names in
+      any namespace, and the notations listed above under other names: a
+      caption that gives a place in words or numbers (*"lat 45.52 lon
+      -122.67"*) is free text and stays. Only a full `--strip`, which removes
       the whole packet, is guaranteed to leave no location behind.
     - Multi-picture extras, which carry GPS of their own, are dropped.
       Comments and IPTC stay.

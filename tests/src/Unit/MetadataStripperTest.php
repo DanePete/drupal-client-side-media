@@ -329,13 +329,17 @@ final class MetadataStripperTest extends UnitTestCase {
    * one coordinate under a name with no GPS in it: decimal pairs (as floats
    * print them too) separated by a comma, a semicolon or whitespace however
    * indented, XMP's GPSCoordinate form, WKT, a bracketed pair, CDATA and a
-   * line break written as a character reference. Each is removed, or its
-   * packet dropped, in a JPEG, a PNG and a WebP. Windows face rectangles,
-   * Camera Raw number lists, MWG face areas, implausible pairs, version
-   * numbers, dates, document IDs, brush dabs, a crop, a place name, free text
-   * and a pair inside longer text are not locations, and keep their packet
-   * byte for byte; prose that gives a place is out of scope, as the README
-   * says.
+   * line break written as a character reference; with re-check 6, an
+   * altitude, hemisphere letters, degree signs and units, decimal commas
+   * and JSON objects, and a crs prefix bound to another namespace. Each is
+   * removed, or its packet dropped, in a JPEG, a PNG and a WebP. Windows
+   * face rectangles, Camera Raw values (crs:ReferencePoint, in attributes,
+   * elements and lists, under any prefix bound to Camera Raw's namespace),
+   * MWG face areas, implausible pairs and triples, near-miss JSON objects,
+   * version numbers, dates, document IDs, brush dabs, a crop, a place name,
+   * free text and a pair inside longer text are not locations, and keep
+   * their packet byte for byte; prose that gives a place is out of scope, as
+   * the README says.
    */
   public function testLocationOnlyGapForms(): void {
     foreach (TestImages::xmpLocationForms() as $label => [$xmp, $located, $needle]) {

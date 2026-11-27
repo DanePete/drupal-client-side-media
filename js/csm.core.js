@@ -47,7 +47,24 @@
   const XMP_NAME_HITS =
     /latitude|longitude|longtitude|altitude|gps|locationcreated|locationshown|[:<](?:lat|lon|lng|long)(?![\w.-])/gi;
   const XMP_COORDINATE_VALUE =
-    /(?:^|[>"'])[ \t\r\n]*(?:<!\[CDATA\[[ \t\r\n]*)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\))[ \t\r\n]*(?:\]\]>[ \t\r\n]*)?(?=[<"']|$)/i;
+    /(?:^|[>"'])[ \t\r\n]*(?:<!\[CDATA\[[ \t\r\n]*)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?|(?:[-+]?(?:0?[0-8]?\d,\d{3,20}|0?90,0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?(?:(?:1[0-7]\d|0?\d{1,2}),\d{3,20}|180,0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2}),\d{3,20}|180,0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?(?:0?[0-8]?\d,\d{3,20}|0?90,0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:[ \t\r\n]{0,32};[ \t\r\n]{0,32}[-+]?\d{1,6}(?:,\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,4}(?:\u00C2?\u00B0|degrees|deg))?(?:[ \t\r\n]{0,4}[NSEW])?)(?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?\d{1,6}(?:\.\d{1,20})?(?:[ \t\r\n]{0,4}m)?)?[ \t\r\n]{0,32}\)|\{[ \t\r\n]{0,8}(?:"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?(?:[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?)?|"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?(?:[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?)?|"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?|"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?|"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?|"(?:longitude|long|lng|lon)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:altitude|elevation|height|alt|ele)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?\d{1,6}(?:\.\d{1,20})?"?[ \t\r\n]{0,8},[ \t\r\n]{0,8}"(?:latitude|lat)"[ \t\r\n]{0,8}:[ \t\r\n]{0,8}"?[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})"?)[ \t\r\n]{0,8}\})[ \t\r\n]*(?:\]\]>[ \t\r\n]*)?(?=[<"']|$)/gi;
+
+  /**
+   * Camera Raw's namespace, whose values are never coordinates (develop
+   * settings such as crs:ReferencePoint hold pairs of decimals).
+   */
+  const CRS_NAMESPACE = 'http://ns.adobe.com/camera-raw-settings/1.0/';
+  const XMP_EXEMPT_PREFIXES = new RegExp(
+    `xmlns:([^ \\t\\r\\n=/<>"']{1,128})[ \\t\\r\\n]*=[ \\t\\r\\n]*["']${CRS_NAMESPACE.replace(/[./]/g, '\\$&')}["']`,
+    'g',
+  );
+
+  /**
+   * The most coordinate values skipped for their namespace in one packet,
+   * and how far back a value's owning element is looked for.
+   */
+  const XMP_MAX_EXEMPT = 64;
+  const XMP_OWNER_WINDOW = 8192;
 
   /**
    * The largest XMP packet examined; a larger one is assumed to hold a
@@ -322,6 +339,190 @@
   }
 
   /**
+   * An XMP packet as its values read; see MetadataStripper::xmpValueText().
+   *
+   * @param {string} text
+   *   The packet, decoded as latin1.
+   *
+   * @return {string}
+   *   ASCII references, &quot; and &apos; read; a reference to a no-break
+   *   space or a degree sign written as its UTF-8 bytes; no-break spaces as
+   *   plain spaces.
+   */
+  function xmpValueText(text) {
+    let out = text;
+    if (out.indexOf('&') !== -1) {
+      out = out.replace(
+        /&#(?:x([0-9a-f]{1,6})|(\d{1,7}));|&(quot|apos);/gi,
+        (m, hex, dec, named) => {
+          if (named) {
+            return named.toLowerCase() === 'quot' ? '"' : "'";
+          }
+          const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+          if (code < 128) {
+            return String.fromCharCode(code);
+          }
+          if (code === 160) {
+            return '\u00C2\u00A0';
+          }
+          return code === 176 ? '\u00C2\u00B0' : m;
+        },
+      );
+    }
+    return out.replace(/\u00C2\u00A0/g, ' ').replace(/\u00A0/g, ' ');
+  }
+
+  /**
+   * Whether a qualified name's prefix is one of the exempt ones.
+   *
+   * @param {string} name
+   *   The name.
+   * @param {Set<string>} prefixes
+   *   Prefixes bound to Camera Raw's namespace.
+   *
+   * @return {boolean}
+   *   TRUE when it is.
+   */
+  function prefixIsExempt(name, prefixes) {
+    const colon = name.indexOf(':');
+    return colon !== -1 && prefixes.has(name.slice(0, colon));
+  }
+
+  /**
+   * Counts the whitespace characters just before an offset, up to 64.
+   *
+   * @param {string} text
+   *   The text.
+   * @param {number} at
+   *   The offset.
+   *
+   * @return {number}
+   *   How many.
+   */
+  function spacesBefore(text, at) {
+    let n = 0;
+    while (n < 64 && at - n > 0 && /[ \t\r\n]/.test(text[at - n - 1])) {
+      n += 1;
+    }
+    return n;
+  }
+
+  /**
+   * Whether a value belongs to an exempt namespace; the same rules as
+   * MetadataStripper::ownerIsExempt().
+   *
+   * @param {string} text
+   *   The packet, from xmpValueText().
+   * @param {number} at
+   *   The offset of the value's delimiter.
+   * @param {Set<string>} prefixes
+   *   Prefixes bound to Camera Raw's namespace.
+   *
+   * @return {boolean}
+   *   TRUE when the value's attribute or owning element is in one.
+   */
+  function ownerIsExempt(text, at, prefixes) {
+    if (!prefixes.size) {
+      return false;
+    }
+    const delimiter = text[at] || '';
+    if (delimiter === '"' || delimiter === "'") {
+      const k = at - 1 - spacesBefore(text, at);
+      if (k < 0 || text[k] !== '=') {
+        return false;
+      }
+      const end = k - spacesBefore(text, k);
+      let length = 0;
+      while (
+        length < 129 &&
+        end - length > 0 &&
+        isNameCode(text.charCodeAt(end - length - 1))
+      ) {
+        length += 1;
+      }
+      return (
+        length > 0 &&
+        length <= 128 &&
+        prefixIsExempt(text.slice(end - length, end), prefixes)
+      );
+    }
+    if (delimiter !== '>') {
+      return false;
+    }
+    const floor = Math.max(0, at - XMP_OWNER_WINDOW + 1);
+    const window = text.slice(floor, at + 1);
+    const tags = [];
+    const pattern = /<[^<>]*>/g;
+    let m = pattern.exec(window);
+    while (m !== null) {
+      tags.push([m[0], m.index]);
+      m = pattern.exec(window);
+    }
+    if (!tags.length) {
+      return false;
+    }
+    const [lastTag, lastAt] = tags[tags.length - 1];
+    if (lastAt + lastTag.length !== window.length) {
+      // The delimiter does not close a tag.
+      return false;
+    }
+    let depth = 0;
+    for (let i = tags.length - 1; i >= 0; i--) {
+      const tag = tags[i][0];
+      const second = tag[1];
+      if (second === '!' || second === '?' || tag.endsWith('/>')) {
+        // A comment, CDATA, a processing instruction, or an empty sibling.
+      } else if (second === '/') {
+        depth += 1;
+      } else if (depth > 0) {
+        depth -= 1;
+      } else {
+        const name = tag.slice(1).split(/[ \t\r\n/>]/)[0];
+        if (!name.startsWith('rdf:')) {
+          return prefixIsExempt(name, prefixes);
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether any value in an XMP packet is a coordinate, outside Camera Raw's
+   * namespace; the same rules as MetadataStripper::xmpHasCoordinateValue().
+   *
+   * @param {string} text
+   *   The packet, from xmpValueText().
+   *
+   * @return {boolean}
+   *   TRUE when one is.
+   */
+  function xmpHasCoordinateValue(text) {
+    let prefixes = null;
+    let skipped = 0;
+    const pattern = XMP_COORDINATE_VALUE;
+    pattern.lastIndex = 0;
+    let m = pattern.exec(text);
+    while (m !== null) {
+      if (prefixes === null) {
+        prefixes = new Set();
+        XMP_EXEMPT_PREFIXES.lastIndex = 0;
+        let declared = XMP_EXEMPT_PREFIXES.exec(text);
+        while (declared !== null) {
+          prefixes.add(declared[1]);
+          declared = XMP_EXEMPT_PREFIXES.exec(text);
+        }
+      }
+      skipped += 1;
+      if (!ownerIsExempt(text, m.index, prefixes) || skipped > XMP_MAX_EXEMPT) {
+        return true;
+      }
+      pattern.lastIndex = m.index + m[0].length;
+      m = pattern.exec(text);
+    }
+    return false;
+  }
+
+  /**
    * Whether an XMP packet records a location.
    *
    * @param {Uint8Array} b
@@ -342,25 +543,7 @@
     if (xmpLocationNamed(text)) {
       return true;
     }
-    // Character references to ASCII characters are read first (the XMP
-    // Toolkit writes a newline in an attribute as &#xA;); a no-break space
-    // is written as its UTF-8 bytes, as a latin1 decode of the packet has it.
-    if (text.indexOf('&#') !== -1) {
-      text = text.replace(
-        /&#(?:x([0-9a-f]{1,6})|(\d{1,7}));/gi,
-        (m, hex, dec) => {
-          const code = hex ? parseInt(hex, 16) : parseInt(dec, 10);
-          if (code < 128) {
-            return String.fromCharCode(code);
-          }
-          return code === 160 ? '\u00C2\u00A0' : m;
-        },
-      );
-    }
-    // A no-break space (UTF-8, or a lone byte from a UTF-16 packet whose
-    // zero bytes were taken out) separates like a space.
-    text = text.replace(/\u00C2\u00A0/g, ' ').replace(/\u00A0/g, ' ');
-    return XMP_COORDINATE_VALUE.test(text);
+    return xmpHasCoordinateValue(xmpValueText(text));
   }
 
   /**

@@ -704,6 +704,81 @@ final class TestImages {
         '',
       ],
       'an implausible pair' => [$packet(' acme:Size="123.456 -95.123" acme:Range="200.000, 300.000"'), FALSE, ''],
+      // Re-check 6, E1: more notations of one coordinate as a whole value.
+      'a pair with an altitude' => [$packet(' acme:Position="45.5231,-122.6765,120.5"'), TRUE, '45.5231'],
+      'hemisphere letters' => [$packet(' acme:Spot="45.5231N, 122.6765W"'), TRUE, '45.5231'],
+      'degree signs' => [$packet(' acme:Spot="45.5231°, -122.6765°"'), TRUE, '45.5231'],
+      'degree signs as references, with letters' => [
+        $packet(' acme:Spot="45.5231&#xB0; N, 122.6765&#176; W"'),
+        TRUE,
+        '45.5231',
+      ],
+      'a unit' => [$packet(' acme:Spot="45.5231 deg, -122.6765 degrees"'), TRUE, '45.5231'],
+      'decimal commas' => [$packet(' acme:Spot="45,5231; -122,6765"'), TRUE, '45,5231'],
+      'decimal commas with an altitude' => [
+        $packet('', '<acme:Spot>45,5231;-122,6765;120,5</acme:Spot>'),
+        TRUE,
+        '45,5231',
+      ],
+      'a JSON object' => [$packet('', '<acme:Geo>{"lat":45.5231,"lng":-122.6765}</acme:Geo>'), TRUE, '45.5231'],
+      'a JSON object in an attribute' => [
+        $packet(' acme:Geo="{&quot;longitude&quot;: -122.6765, &quot;latitude&quot;: 45.5231, &quot;alt&quot;: 120.5}"'),
+        TRUE,
+        '45.5231',
+      ],
+      'a JSON object, altitude first, numbers quoted' => [
+        $packet('', "<acme:Geo>{ \"alt\": 12, \"lat\": \"45.5231\", \"lon\": \"-122.6765\" }</acme:Geo>"),
+        TRUE,
+        '45.5231',
+      ],
+      // Re-check 6, E2: a location name still counts in Camera Raw's
+      // namespace, and the exemption follows the namespace, not the prefix.
+      'a location name in the Camera Raw namespace' => [$packet(' crs:GPSLatitude="45,31.3860N"'), TRUE, '45,31'],
+      'a crs prefix bound to another namespace' => [
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        . '<rdf:Description rdf:about="" xmlns:crs="http://example.test/not-camera-raw/" crs:Spot="45.5231 -122.6765"/>'
+        . '</rdf:RDF></x:xmpmeta>',
+        TRUE,
+        '45.5231',
+      ],
+      // Re-check 6, E2: Camera Raw's own values are never coordinates.
+      'a Camera Raw reference point' => [
+        $packet(' crs:ReferencePoint="0.512 0.433" crs:FocalRange="24.000 70.000"'),
+        FALSE,
+        '',
+      ],
+      'Camera Raw values in elements and lists' => [
+        $packet('', '<crs:ReferencePoint>24.000 70.000</crs:ReferencePoint><crs:Points><rdf:Seq>'
+          . "\n  <rdf:li>0.512 0.433</rdf:li>\n  <rdf:li><rdf:Description crs:X=\"1\"/></rdf:li>\n  <rdf:li>24.000 70.000</rdf:li>\n"
+          . '</rdf:Seq></crs:Points>'),
+        FALSE,
+        '',
+      ],
+      'Camera Raw under another prefix' => [
+        $packet(' xmlns:lr="http://ns.adobe.com/camera-raw-settings/1.0/" lr:ReferencePoint="24.000 70.000"'),
+        FALSE,
+        '',
+      ],
+      // Re-check 6, E1 near-misses.
+      'a JSON object with extra keys' => [
+        $packet('', '<acme:Geo>{"lat":45.5231,"lng":-122.6765,"zoom":12}</acme:Geo>'),
+        FALSE,
+        '',
+      ],
+      'a JSON object with an implausible latitude' => [
+        $packet('', '<acme:Geo>{"lat":95.5231,"lng":-122.6765}</acme:Geo>'),
+        FALSE,
+        '',
+      ],
+      'an implausible triple' => [$packet(' acme:Size="200.512, 300.123, 10.5"'), FALSE, ''],
+      'four numbers with units' => [
+        $packet(' acme:Box="45.5231 deg, 12.5000 deg, 0.5000 deg, 0.2500 deg"'),
+        FALSE,
+        '',
+      ],
+      'decimal commas with a comma between them' => [$packet(' acme:Values="45,5231, -122,6765"'), FALSE, ''],
+      'implausible degrees with letters' => [$packet(' acme:Spot="95.5231N, 200.6765W"'), FALSE, ''],
+      'a lens range in millimeters' => [$packet(' acme:Lens="24.000 70.000 mm"'), FALSE, ''],
       // Out of scope since re-check 5: a pair inside longer text is prose,
       // not a coordinate value. Only full removal guarantees to drop it.
       'a pair inside longer text' => [$packet(' acme:Note="seen at 45.523,-122.677 today"'), FALSE, ''],
@@ -716,8 +791,9 @@ final class TestImages {
    * Each is 256 KB: word characters, digits, colons, dotted digits, a
    * keyword repeated, bare names repeated, one long decimal, near-miss
    * space-separated pairs, one value padded to its full length, near-miss
-   * whole values, and a seeded mix of the characters XML names and
-   * coordinates are made of.
+   * whole values, near-miss JSON objects and suffixed pairs, Camera Raw
+   * values whose owner must be looked up, and a seeded mix of the
+   * characters XML names and coordinates are made of.
    *
    * @return array<string, string>
    *   The runs, by name.
@@ -747,6 +823,11 @@ final class TestImages {
       // (a pair, then one more character) at every delimiter.
       'long padding' => '"' . str_repeat(' ', $size - 20) . '45.5231 -122.6765x',
       'near-miss values' => $fill('>45.1234 -122.123x<'),
+      // Re-check 6: near-miss JSON objects and suffixed pairs at every value
+      // start, and Camera Raw values that each need their owner looked up.
+      'JSON near-misses' => $fill('>{"lat": 45.5231, "lng": -122.6765, "x": 1}<'),
+      'suffix near-misses' => $fill('"45.5231 degrees N, 122.6765 degrees W x'),
+      'Camera Raw values' => 'xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"' . $fill('<crs:P><rdf:Seq><rdf:li>0.512 0.433</rdf:li><rdf:li>24.000 70.000</rdf:li>'),
       'mixed' => $mixed,
     ];
   }
