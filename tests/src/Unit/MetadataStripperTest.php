@@ -223,12 +223,45 @@ final class MetadataStripperTest extends UnitTestCase {
     $this->assertNotContains(MetadataReport::EXTRA_IMAGES, $report->found);
     $this->assertStringContainsString('Acme Cam 1', $clean, 'The camera make is kept.');
     $this->assertStringContainsString('Acme Newsroom.', $clean, 'The IPTC byline is kept.');
-    $this->assertStringNotContainsString('GPSLatitude', $clean, 'XMP with a location is dropped.');
+    $this->assertStringNotContainsString('GPSLatitude', $clean, 'The XMP location is removed.');
+    $this->assertStringContainsString('Northwind Photo Desk', $clean, 'The XMP creator, in the same packet, is kept.');
+    $this->assertContains(MetadataReport::XMP, $report->found);
+
+    // Element-form GPS and IPTC location structures, beside rights and a
+    // creator: only the location goes, and the packet keeps its size.
+    $xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+      . '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" exif:GPSAltitude=\'12/1\'>'
+      . '<exif:GPSLatitude>0,30.0N</exif:GPSLatitude><exif:GPSLongitude>0,30.0E</exif:GPSLongitude><exif:GPSVersionID/>'
+      . '<Iptc4xmpExt:LocationCreated><rdf:Bag><rdf:li><Iptc4xmpExt:City>Acmeville</Iptc4xmpExt:City></rdf:li></rdf:Bag></Iptc4xmpExt:LocationCreated>'
+      . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© Northwind Photo Desk</rdf:li></rdf:Alt></dc:rights>'
+      . '<dc:creator><rdf:Seq><rdf:li>Acme Photographer</rdf:li></rdf:Seq></dc:creator>'
+      . '</rdf:Description></rdf:RDF></x:xmpmeta>';
+    $segment = TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $xmp);
+    $jpeg = TestImages::withSegments(TestImages::jpeg(16, 16), [$segment]);
+    $clean = (string) $this->stripper->strip($jpeg, 1, TRUE);
+    $this->assertFalse($this->stripper->inspect($clean)->hasLocation());
+    foreach (['GPS', 'LocationCreated', 'Acmeville'] as $gone) {
+      $this->assertStringNotContainsString($gone, $clean, $gone);
+    }
+    foreach (['© Northwind Photo Desk', 'Acme Photographer', '<dc:rights>', '</rdf:Description>'] as $kept) {
+      $this->assertStringContainsString($kept, $clean, $kept);
+    }
+    $this->assertSame(strlen($jpeg), strlen($clean), 'The packet keeps its size; nothing else changed.');
+    $this->assertNotFalse(simplexml_load_string(substr($clean, (int) strpos($clean, '<x:xmpmeta'), strlen($xmp))), 'The packet is still XML.');
 
     $png = $this->stripper->strip(TestImages::phonePng(16, 16), 1, TRUE);
     $this->assertNotNull($png);
     $this->assertFalse($this->stripper->inspect($png)->hasLocation());
     $this->assertStringContainsString('Acme Studio', $png);
+    $this->assertStringContainsString('Northwind Photo Desk', $png);
+    $this->assertNotFalse(imagecreatefromstring($png), 'The rebuilt iTXt chunk has a valid CRC.');
+
+    $webp = $this->stripper->strip(TestImages::phoneWebp(16, 16), 1, TRUE);
+    $this->assertNotNull($webp);
+    $this->assertFalse($this->stripper->inspect($webp)->hasLocation());
+    $this->assertStringContainsString('Northwind Photo Desk', $webp);
+    $vp8x = (int) strpos($webp, 'VP8X');
+    $this->assertSame(0x0C, ord($webp[$vp8x + 8]) & 0x0C, 'EXIF and XMP are both kept and flagged.');
   }
 
   /**
@@ -408,6 +441,14 @@ final class MetadataStripperTest extends UnitTestCase {
     $this->assertSame(7, $this->stripper->inspect(MetadataStripper::copyJpegMetadata($phone, $encoded, 7))->orientation);
     // Nothing to copy, or not a JPEG: unchanged.
     $this->assertSame($encoded, MetadataStripper::copyJpegMetadata(TestImages::jpeg(8, 8), $encoded));
+
+    // Only an RGB color profile is carried onto the toolkit's RGB pixels.
+    $rgb = TestImages::withSegments(TestImages::jpeg(8, 8), [TestImages::iccSegment()]);
+    $this->assertStringContainsString("ICC_PROFILE\x00", MetadataStripper::copyIccProfile($rgb, $encoded));
+    foreach (['CMYK', 'GRAY'] as $space) {
+      $other = TestImages::withSegments(TestImages::jpeg(8, 8), [TestImages::iccSegment($space)]);
+      $this->assertSame($encoded, MetadataStripper::copyIccProfile($other, $encoded), $space);
+    }
     $this->assertSame($encoded, MetadataStripper::copyJpegMetadata(TestImages::png(8, 8), $encoded));
   }
 

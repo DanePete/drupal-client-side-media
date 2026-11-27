@@ -105,12 +105,26 @@ final class DrushCommandsTest extends BrowserTestBase {
     $this->assertSame('cleaned', $rows[0]['action']);
     $this->assertFalse($unchanged('trip.jpg'));
     $this->assertTrue($unchanged('orphan.jpg'), 'An unused file is left alone.');
+    // The editor is told the backups still hold what was removed.
+    $this->assertStringContainsString('with their metadata, GPS included. Delete them once you have checked the cleaned files.', (string) preg_replace('/\s+/', ' ', $this->getErrorOutput()));
     // The original is kept, beside a manifest.
     $this->assertSame(sha1($phone), sha1_file($rows[0]['backup']));
     $this->assertFileExists(dirname($rows[0]['backup']) . '/manifest.csv');
 
     $this->drush('csm-audit', [], ['format' => 'json']);
     $this->assertSame(1, json_decode($this->getOutput(), TRUE)['location']['count']);
+
+    // Public files would publish the very originals being cleaned.
+    $this->drush('csm-audit', [], [
+      'strip' => NULL,
+      'no-dry-run' => NULL,
+      'yes' => NULL,
+      'backup-dir' => 'public://backups',
+      'ignore-field-settings' => NULL,
+    ], NULL, NULL, 1);
+    // Drush wraps the message, so compare it with the breaks taken out.
+    $this->assertStringContainsString('so they cannot go in public://', (string) preg_replace('/\s*\n\s*/', '', $this->getErrorOutput()));
+    $this->assertTrue($unchanged('orphan.jpg'));
   }
 
 }

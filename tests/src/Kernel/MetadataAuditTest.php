@@ -56,6 +56,16 @@ final class MetadataAuditTest extends KernelTestBase {
   /**
    * {@inheritdoc}
    */
+  protected function setUpFilesystem(): void {
+    parent::setUpFilesystem();
+    // Backups go to private files, so the test site has them.
+    mkdir($this->siteDirectory . '/private', 0775);
+    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+  }
+
+  /**
+   * {@inheritdoc}
+   */
   protected function setUp(): void {
     parent::setUp();
     $this->installEntitySchema('user');
@@ -220,7 +230,7 @@ final class MetadataAuditTest extends KernelTestBase {
     file_put_contents($derivative, $this->originals['photo.jpg']);
 
     $audit = $this->container->get(MetadataAudit::class);
-    $result = $audit->run(['write' => TRUE, 'backup_dir' => 'public://csm-backup']);
+    $result = $audit->run(['write' => TRUE, 'backup_dir' => 'private://csm-backup']);
     $this->assertSame(4, $result['counts']['cleaned']);
 
     $stripper = new MetadataStripper();
@@ -248,7 +258,7 @@ final class MetadataAuditTest extends KernelTestBase {
       }
     }
     $this->assertSame($this->originals['photo.jpg'], $backups['photo.jpg']);
-    $manifest = (string) file_get_contents('public://csm-backup/manifest.csv');
+    $manifest = (string) file_get_contents('private://csm-backup/manifest.csv');
     $this->assertStringStartsWith("fid,uri,backup\n", $manifest);
     $this->assertStringContainsString('"public://photo.jpg"', $manifest);
     $this->assertSame(5, substr_count($manifest, "\n"));
@@ -261,6 +271,35 @@ final class MetadataAuditTest extends KernelTestBase {
 
     // Running again finds nothing more to clean.
     $this->assertSame(0, $audit->run(['write' => TRUE])['counts']['cleaned']);
+  }
+
+  /**
+   * Backups never go where visitors could reach them.
+   *
+   * They keep the metadata being removed, GPS included.
+   */
+  public function testBackupDirectoryMustBePrivate(): void {
+    $audit = $this->container->get(MetadataAudit::class);
+    $unsafe = [
+      'public://csm-backup',
+      'temporary://csm-backup',
+      'backups',
+      DRUPAL_ROOT . '/sites/default/files/csm-backup',
+    ];
+    foreach ($unsafe as $directory) {
+      try {
+        $audit->run(['write' => TRUE, 'backup_dir' => $directory]);
+        $this->fail("$directory was accepted.");
+      }
+      catch (\InvalidArgumentException $e) {
+        $this->assertNotSame('', $e->getMessage(), $directory);
+      }
+      $this->assertTrue($this->unchanged('photo.jpg'), $directory);
+    }
+    // Private files, or a directory on this server outside the web root.
+    $audit->assertSafeBackupDirectory('private://csm-backup');
+    $audit->assertSafeBackupDirectory(sys_get_temp_dir() . '/csm-backup-' . $this->randomMachineName());
+    $this->assertTrue($this->unchanged('photo.jpg'));
   }
 
   /**

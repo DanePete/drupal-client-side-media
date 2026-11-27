@@ -83,6 +83,15 @@
     items: 4096,
     extents: 256,
     references: 16384,
+    // Item bytes built, across the whole file, as a multiple of its size.
+    // Extents may overlap, and every extent counts each time it is read, so
+    // a file cannot make the reader copy more than this however its items
+    // point at the same bytes.
+    copies: 2,
+    // The largest EXIF item read for its orientation.
+    exif: 1048576,
+    // The largest picture, in pixels, a HEVC grid may describe.
+    pixels: 64000000,
   };
 
   /**
@@ -301,7 +310,9 @@
           p += offsetSize;
           const length = readN(b, p, lengthSize);
           p += lengthSize;
-          if (length < 1) {
+          // A length of 0 means "to the end of the source", which only makes
+          // sense for an item's only extent.
+          if (length < 1 && extentCount > 1) {
             throw new Error('Item extent has no length');
           }
           extents.push({ offset, length });
@@ -385,11 +396,55 @@
     return {
       b,
       brands,
+      spend,
+      // Item data already built, by item ID, and bytes built so far.
+      built: new Map(),
+      copied: 0,
       primaryId,
       items,
       properties,
       idat: child('idat') || null,
     };
+  }
+
+  /**
+   * Resolves an item's extents to byte ranges, without copying anything.
+   *
+   * @param {object} h
+   *   The parsed file.
+   * @param {number} id
+   *   The item ID.
+   *
+   * @return {{ranges: Array<Array<number>>, total: number, source: number}}
+   *   The ranges, their total length, and the length of the source they are
+   *   taken from (the file, or the idat box).
+   */
+  function itemRanges(h, id) {
+    const entry = h.items.get(id);
+    if (!entry || !entry.location) {
+      throw new Error('Item has no data');
+    }
+    const { method, baseOffset, extents } = entry.location;
+    if (method !== 0 && method !== 1) {
+      throw new Error('Unsupported item construction');
+    }
+    if (method === 1 && !h.idat) {
+      throw new Error('Item data box missing');
+    }
+    const origin = method === 1 ? h.idat.body : 0;
+    const limit = method === 1 ? h.idat.end : h.b.length;
+    let total = 0;
+    const ranges = extents.map((extent) => {
+      const from = origin + baseOffset + extent.offset;
+      // A length of 0 runs to the end of the source.
+      const to = extent.length === 0 ? limit : from + extent.length;
+      if (from < origin || to > limit || to <= from) {
+        throw new Error('Item data out of range');
+      }
+      total += to - from;
+      return [from, to];
+    });
+    return { ranges, total, source: limit - origin };
   }
 
   /**
@@ -404,28 +459,30 @@
    *   The item data.
    */
   function itemData(h, id) {
-    const entry = h.items.get(id);
-    if (!entry || !entry.location) {
-      throw new Error('Item has no data');
+    if (h.built && h.built.has(id)) {
+      return h.built.get(id);
     }
-    const { method, baseOffset, extents } = entry.location;
-    if (method !== 0 && method !== 1) {
-      throw new Error('Unsupported item construction');
+    const { ranges, total, source } = itemRanges(h, id);
+    // Every extent counts, overlapping or not: an item can never be larger
+    // than the bytes it is taken from, and the file's items together can
+    // never be built into more than a small multiple of the file.
+    if (total > source) {
+      throw new Error('Item data is larger than its source');
     }
-    if (method === 1 && !h.idat) {
-      throw new Error('Item data box missing');
+    const budget = LIMITS.copies * h.b.length;
+    if ((h.copied || 0) + total > budget) {
+      throw new Error('The HEIF items are too large to read');
     }
-    const origin = method === 1 ? h.idat.body : 0;
-    const limit = method === 1 ? h.idat.end : h.b.length;
-    const parts = extents.map((extent) => {
-      const start = origin + baseOffset + extent.offset;
-      const end = start + extent.length;
-      if (start < origin || end > limit || end <= start) {
-        throw new Error('Item data out of range');
-      }
-      return h.b.subarray(start, end);
-    });
-    return parts.length === 1 ? parts[0] : concat(parts);
+    h.copied = (h.copied || 0) + total;
+    if (h.spend) {
+      h.spend(1 + Math.floor(total / 65536));
+    }
+    const parts = ranges.map(([from, to]) => h.b.subarray(from, to));
+    const data = parts.length === 1 ? parts[0] : concat(parts);
+    if (h.built) {
+      h.built.set(id, data);
+    }
+    return data;
   }
 
   /**
@@ -527,24 +584,11 @@
    *   The orientation, 1 to 8.
    */
   function readExif(h, found) {
-    let orientation = 1;
+    const exif = [];
     h.items.forEach((entry) => {
       if (entry.type === 'Exif') {
         found.push(csm.Found.exif);
-        try {
-          const data = itemData(h, entry.id);
-          const tiff = data.subarray(4 + u32be(data, 0));
-          const start = csm.bytes.startsWith(tiff, 0, 'Exif\0\0') ? 6 : 0;
-          const read = csm.readTiff(tiff.subarray(start), found);
-          if (
-            (entry.refs.cdsc || []).includes(h.primaryId) ||
-            orientation === 1
-          ) {
-            orientation = read.orientation;
-          }
-        } catch (e) {
-          // An unreadable EXIF item changes nothing about the picture.
-        }
+        exif.push(entry);
       } else if (
         entry.type === 'mime' &&
         /rdf\+xml/.test(entry.contentType || '')
@@ -552,7 +596,27 @@
         found.push(csm.Found.xmp);
       }
     });
-    return orientation;
+    // Only the EXIF item describing the primary image is read (the first one
+    // when none says which), and only up to a sane size: its orientation is
+    // all that is needed, and other items can name the same bytes many times.
+    const entry =
+      exif.find((item) => (item.refs.cdsc || []).includes(h.primaryId)) ||
+      exif[0];
+    if (!entry) {
+      return 1;
+    }
+    try {
+      if (itemRanges(h, entry.id).total > LIMITS.exif) {
+        return 1;
+      }
+      const data = itemData(h, entry.id);
+      const tiff = data.subarray(4 + u32be(data, 0));
+      const start = csm.bytes.startsWith(tiff, 0, 'Exif\0\0') ? 6 : 0;
+      return csm.readTiff(tiff.subarray(start), found).orientation;
+    } catch (e) {
+      // An unreadable EXIF item changes nothing about the picture.
+      return 1;
+    }
   }
 
   /**
@@ -776,11 +840,30 @@
       const first = itemProperties(h, h.items.get(ids[0]));
       plan.tileWidth = first.width;
       plan.tileHeight = first.height;
+      // Bounded by pixels, not by tile count alone: the picture, and the
+      // tiles that cover it, which may overhang it by at most one tile.
+      const tilePixels = first.width * first.height * rows * columns;
+      if (
+        plan.outputWidth * plan.outputHeight > LIMITS.pixels ||
+        tilePixels > 2 * LIMITS.pixels ||
+        columns * first.width < plan.outputWidth ||
+        rows * first.height < plan.outputHeight ||
+        (columns - 1) * first.width >= plan.outputWidth ||
+        (rows - 1) * first.height >= plan.outputHeight
+      ) {
+        throw new Error('The HEIC grid is too large or does not fit its tiles');
+      }
       plan.description = first.config;
       plan.colorSpace = colorSpace(first.nclx || first.icc ? first : props);
       ids.forEach((id, index) => {
-        if (h.items.get(id).type !== 'hvc1') {
+        const tile = h.items.get(id);
+        if (!tile || tile.type !== 'hvc1') {
           throw new Error('Grid tile is not HEVC');
+        }
+        // HEIF requires every tile of a grid to be the same size.
+        const size = itemProperties(h, tile);
+        if (size.width !== first.width || size.height !== first.height) {
+          throw new Error('Grid tiles differ in size');
         }
         plan.tiles.push({
           data: itemData(h, id),
@@ -789,6 +872,9 @@
         });
       });
     } else if (primary.type === 'hvc1') {
+      if (props.width * props.height > LIMITS.pixels) {
+        throw new Error('The HEIC picture is too large');
+      }
       plan.outputWidth = props.width;
       plan.outputHeight = props.height;
       plan.tileWidth = props.width;
@@ -1117,10 +1203,16 @@
     if (!info.parsed) {
       throw new Error('The HEIC file could not be read');
     }
-    const plan = hevcPlan(info.parsed);
-    if (!window.VideoDecoder || !window.EncodedVideoChunk) {
+    // No planning where nothing could decode the plan: it is the costliest
+    // part of reading the file.
+    if (
+      !window.isSecureContext ||
+      !window.VideoDecoder ||
+      !window.EncodedVideoChunk
+    ) {
       throw new HeicUnsupportedError('No HEVC decoder');
     }
+    const plan = hevcPlan(info.parsed);
     let support = { supported: false };
     try {
       support = await window.VideoDecoder.isConfigSupported({

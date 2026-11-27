@@ -156,11 +156,13 @@ final class MetadataStripper {
   }
 
   /**
-   * Copies a JPEG's ICC color profile into another JPEG that has none.
+   * Copies a JPEG's RGB ICC color profile into another JPEG that has none.
    *
    * The image toolkit drops the profile when it rotates or resizes, but keeps
    * the pixel values, so a Display P3 photo would otherwise be read as sRGB
-   * and look washed out.
+   * and look washed out. Only an RGB profile is copied: the toolkit writes
+   * RGB pixels, so a CMYK or gray profile would describe the wrong channels,
+   * and strict readers refuse such a file.
    *
    * @param string $from
    *   The original JPEG.
@@ -175,6 +177,7 @@ final class MetadataStripper {
       return $to;
     }
     $segments = '';
+    $color_space = '';
     $pos = 2;
     $len = strlen($from);
     while ($pos + 4 <= $len && $from[$pos] === "\xFF") {
@@ -185,10 +188,15 @@ final class MetadataStripper {
       }
       if ($marker === 0xE2 && substr($from, $pos + 4, 12) === "ICC_PROFILE\x00") {
         $segments .= substr($from, $pos, $seg_len + 2);
+        // The first chunk holds the profile header; its color space is at
+        // byte 16 of the profile, after the 14-byte chunk header.
+        if (ord($from[$pos + 16] ?? "\x00") === 1) {
+          $color_space = substr($from, $pos + 4 + 14 + 16, 4);
+        }
       }
       $pos += 2 + $seg_len;
     }
-    if ($segments === '') {
+    if ($segments === '' || $color_space !== 'RGB ') {
       return $to;
     }
     $at = 2;
@@ -446,7 +454,10 @@ final class MetadataStripper {
       if ($located) {
         $found[] = MetadataReport::LOCATION;
       }
-      return $location_only && !$located ? $payload : NULL;
+      if (!$location_only) {
+        return NULL;
+      }
+      return $located ? self::removeXmpLocation($payload) : $payload;
     }
     if ($marker === 0xE2 && str_starts_with($payload, "MPF\x00")) {
       // Multi-picture extras carry their own EXIF and GPS: dropped in every
@@ -519,7 +530,7 @@ final class MetadataStripper {
           if ($located) {
             $found[] = MetadataReport::LOCATION;
           }
-          $keep = $location_only && !$located ? $data : NULL;
+          $keep = $location_only ? ($located ? self::removeXmpLocation($data) : $data) : NULL;
         }
         else {
           $found[] = MetadataReport::TEXT;
@@ -621,8 +632,9 @@ final class MetadataStripper {
         if ($located) {
           $found[] = MetadataReport::LOCATION;
         }
-        if ($write && $location_only && !$located) {
-          $body .= $fourcc . pack('V', $size) . $data . $pad;
+        $kept_xmp = $location_only ? ($located ? self::removeXmpLocation($data) : $data) : NULL;
+        if ($write && $kept_xmp !== NULL) {
+          $body .= $fourcc . pack('V', strlen($kept_xmp)) . $kept_xmp . (strlen($kept_xmp) & 1 ? "\x00" : '');
           $xmp_kept = TRUE;
         }
       }
@@ -874,6 +886,34 @@ final class MetadataStripper {
       }
     }
     return FALSE;
+  }
+
+  /**
+   * Removes the location from an XMP packet, keeping everything else.
+   *
+   * The GPS properties (exif:GPS*) and IPTC's LocationCreated and
+   * LocationShown are removed, as attributes or as elements, and replaced
+   * with spaces of the same length, so the packet keeps its size and stays
+   * well-formed XML. Creator, rights, captions and the rest are untouched.
+   *
+   * @return string|null
+   *   The packet without its location, or NULL when a location is still
+   *   recognizable after that, in which case the whole packet must go.
+   */
+  private static function removeXmpLocation(string $xmp): ?string {
+    $blank = static fn(array $m): string => str_repeat(' ', strlen($m[0]));
+    $property = '[\w.-]+:(?:GPS\w*|LocationCreated|LocationShown)';
+    $patterns = [
+      // Elements, with content or empty.
+      '#<(' . $property . ')\b[^>]*?/>#s',
+      '#<(' . $property . ')\b[^>]*>.*?</\1\s*>#s',
+      // Attributes, in either quote style.
+      '#\s' . $property . '\s*=\s*(?:"[^"]*"|\'[^\']*\')#',
+    ];
+    foreach ($patterns as $pattern) {
+      $xmp = (string) preg_replace_callback($pattern, $blank, $xmp);
+    }
+    return self::xmpHasLocation($xmp) ? NULL : $xmp;
   }
 
   /**

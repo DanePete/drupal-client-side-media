@@ -114,11 +114,16 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
     if ($uri === NULL || !is_file($uri) || !is_readable($uri)) {
       return;
     }
+    // The format first, from the first bytes: a PDF or any other file this
+    // does not handle is never read in full.
+    $format = MetadataStripper::detectFormat((string) file_get_contents($uri, FALSE, NULL, 0, 64));
+    if ($format === NULL) {
+      return;
+    }
     if (filesize($uri) > $this->byteBudget()) {
       // Too large to read safely. Never silently: a photo that would have
       // been cleaned is reported like one that could not be.
-      $head = (string) file_get_contents($uri, FALSE, NULL, 0, 64);
-      if ($constraint->stripMetadata && in_array(MetadataStripper::detectFormat($head), ['jpeg', 'png', 'webp'], TRUE)) {
+      if ($constraint->stripMetadata && in_array($format, ['jpeg', 'png', 'webp'], TRUE)) {
         $this->reportUnremoved((string) $this->t('The image file is too large for the server to remove its location and camera data, so it was stored as uploaded.'));
       }
       return;

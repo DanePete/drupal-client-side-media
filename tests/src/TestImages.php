@@ -288,9 +288,16 @@ final class TestImages {
 
   /**
    * A fake but well-formed ICC profile segment, which must be kept.
+   *
+   * @param string $color_space
+   *   The profile's four-character color space, such as 'RGB ' or 'CMYK'.
    */
-  public static function iccSegment(): string {
-    return self::segment(0xE2, "ICC_PROFILE\x00\x01\x01" . str_repeat("\x11", 64));
+  public static function iccSegment(string $color_space = 'RGB '): string {
+    // A profile header: size, CMM, version, class, color space, PCS, date,
+    // the 'acsp' signature, then padding to 128 bytes, and no tags.
+    $header = pack('N', 132) . 'none' . "\x04\x40\x00\x00" . 'mntr' . $color_space . 'XYZ ' . str_repeat("\x00", 12) . 'acsp';
+    $profile = str_pad($header, 128, "\x11") . pack('N', 0);
+    return self::segment(0xE2, "ICC_PROFILE\x00\x01\x01" . $profile);
   }
 
   /**
@@ -385,17 +392,19 @@ final class TestImages {
   }
 
   /**
-   * A crafted HEIF container of the two shapes that stalled the old reader.
+   * A crafted HEIF container of a shape that stalled the reader.
    *
    * 'iloc': items whose extent records take no bytes (all field sizes 0,
    * which the format allows), each claiming 65,535 extents: 8 bytes of file
    * bought 65,535 objects. 'iref': many reference boxes from the same item,
-   * which the old reader joined quadratically.
+   * which the old reader joined quadratically. 'exif' and 'grid', from the
+   * re-review: overlapping extents that copy the file hundreds of times.
    *
    * @param string $shape
-   *   The shape: 'iloc' or 'iref'.
+   *   The shape: 'iloc', 'iref', 'exif' or 'grid'.
    * @param int $count
-   *   Items for 'iloc', reference boxes for 'iref'.
+   *   Items for 'iloc', reference boxes for 'iref', EXIF items for 'exif',
+   *   tiles per side for 'grid'.
    */
   public static function hostileHeif(string $shape, int $count): string {
     $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
@@ -409,16 +418,56 @@ final class TestImages {
         // item_ID, construction_method, data_reference_index, extent_count.
         $items .= pack('nnnn', $i, 0, 0, 0xFFFF);
       }
-      $body = $full('iloc', 1, "\x00\x00" . pack('n', $count) . $items);
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $full('iloc', 1, "\x00\x00" . pack('n', $count) . $items));
     }
-    else {
+    if ($shape === 'iref') {
       $refs = '';
       for ($i = 0; $i < $count; $i++) {
         $refs .= $box('dimg', pack('nnn', 1, 1, 2));
       }
-      $body = $full('iref', 0, $refs);
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $full('iref', 0, $refs));
     }
-    return $ftyp . $full('meta', 0, $hdlr . $pitm . $body);
+
+    // 'exif': $count EXIF items describing the primary, each made of 256
+    // extents that span the whole file, in a 2 MB file. 'grid': a $count x
+    // $count grid whose every tile is the same item of 256 whole-file
+    // extents, in 100 KB. Both stay inside every count limit; only the bytes
+    // they would make the reader copy are hostile.
+    $grid = $shape === 'grid';
+    $target = $grid ? 100 * 1024 : 2 * 1024 * 1024;
+    $hvcc = "\x01\x01" . pack('N', 0x60000000) . "\xB0\x00\x00\x00\x00\x00" . chr(93) . "\xF0\x00\xFC\xFD\xF8\xF8\x00\x00\x0F\x00";
+    $build = static function (int $length) use ($box, $full, $ftyp, $hdlr, $pitm, $grid, $count, $hvcc): string {
+      $whole = str_repeat(pack('NN', 0, $length), 256);
+      if ($grid) {
+        $infe = $full('infe', 2, pack('nn', 1, 0) . 'grid' . "\x00") . $full('infe', 2, pack('nn', 2, 0) . 'hvc1' . "\x00");
+        $iinf = $full('iinf', 0, pack('n', 2) . $infe);
+        $iloc = $full('iloc', 1, "\x44\x00" . pack('n', 2)
+          . pack('nnnn', 1, 1, 0, 1) . pack('NN', 0, 8)
+          . pack('nnnn', 2, 0, 0, 256) . $whole);
+        $iref = $full('iref', 0, $box('dimg', pack('nn', 1, $count * $count) . str_repeat(pack('n', 2), $count * $count)));
+        $ipco = $box('ipco', $full('ispe', 0, pack('NN', 64 * $count, 64 * $count)) . $full('ispe', 0, pack('NN', 64, 64)) . $box('hvcC', $hvcc));
+        $ipma = $full('ipma', 0, pack('N', 2) . pack('n', 1) . "\x01\x81" . pack('n', 2) . "\x02\x82\x83");
+        $idat = $box('idat', "\x00\x00" . chr($count - 1) . chr($count - 1) . pack('nn', 64 * $count, 64 * $count));
+        return $ftyp . $full('meta', 0, $hdlr . $pitm . $iinf . $iloc . $iref . $box('iprp', $ipco . $ipma) . $idat);
+      }
+      $infe = $full('infe', 2, pack('nn', 1, 0) . 'hvc1' . "\x00");
+      $locations = '';
+      $refs = '';
+      for ($id = 2; $id <= $count + 1; $id++) {
+        $infe .= $full('infe', 2, pack('nn', $id, 0) . 'Exif' . "\x00");
+        $locations .= pack('nnnn', $id, 0, 0, 256) . $whole;
+        $refs .= $box('cdsc', pack('nnn', $id, 1, 1));
+      }
+      $iinf = $full('iinf', 0, pack('n', $count + 1) . $infe);
+      $iloc = $full('iloc', 1, "\x44\x00" . pack('n', $count) . $locations);
+      $ipco = $box('ipco', $full('ispe', 0, pack('NN', 4032, 3024)));
+      $ipma = $full('ipma', 0, pack('N', 1) . pack('n', 1) . "\x01\x81");
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $iinf . $iloc . $full('iref', 0, $refs) . $box('iprp', $ipco . $ipma));
+    };
+    // Every extent names the whole file, so the length is the file's own.
+    $head = strlen($build(0));
+    $filler = max(0, $target - $head - 8);
+    return $build($head + 8 + $filler) . $box('mdat', str_repeat("\x00", $filler));
   }
 
   /**
@@ -428,10 +477,14 @@ final class TestImages {
    * grid descriptor in idat, irot on the grid), but the tile payloads are
    * placeholders, so it parses everywhere and decodes nowhere.
    *
+   * @param bool $open_ended
+   *   Give the last tile, which ends the file, an extent length of 0, which
+   *   HEIF defines as "to the end of the source".
+   *
    * @return string
    *   The file: 4 tiles of 64x64, an output of 120x100 before rotation.
    */
-  public static function heicGrid(): string {
+  public static function heicGrid(bool $open_ended = FALSE): string {
     $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
     $full = static fn(string $type, int $version, int $flags, string $body): string => $box($type, chr($version) . substr(pack('N', $flags), 1) . $body);
 
@@ -469,12 +522,14 @@ final class TestImages {
     $grid = "\x00\x00\x01\x01" . pack('nn', 120, 100);
     $idat = $box('idat', $grid);
 
-    $meta = static function (int $mdat_body) use ($full, $box, $iinf, $iref, $ipco, $ipma, $idat, $tile_data, $grid): string {
+    $meta = static function (int $mdat_body) use ($full, $box, $iinf, $iref, $ipco, $ipma, $idat, $tile_data, $grid, $open_ended): string {
       // An iloc box of version 1: 4-byte offsets and lengths, no base offset.
       $entries = pack('n', 1) . pack('n', 1) . pack('n', 0) . pack('n', 1) . pack('NN', 0, strlen($grid));
       $offset = $mdat_body;
       for ($id = 2; $id <= 5; $id++) {
-        $entries .= pack('n', $id) . pack('n', 0) . pack('n', 0) . pack('n', 1) . pack('NN', $offset, strlen($tile_data[$id - 2]));
+        // The last tile ends the file, so it may give 0, "to the end".
+        $length = $open_ended && $id === 5 ? 0 : strlen($tile_data[$id - 2]);
+        $entries .= pack('n', $id) . pack('n', 0) . pack('n', 0) . pack('n', 1) . pack('NN', $offset, $length);
         $offset += strlen($tile_data[$id - 2]);
       }
       $iloc = $full('iloc', 1, 0, "\x44\x00" . pack('n', 5) . $entries);

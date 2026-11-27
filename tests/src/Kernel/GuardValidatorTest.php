@@ -406,6 +406,35 @@ final class GuardValidatorTest extends KernelTestBase {
   }
 
   /**
+   * A CMYK profile is never attached to the toolkit's RGB output.
+   */
+  public function testCmykProfileIsDropped(): void {
+    $bytes = TestImages::withSegments(TestImages::jpeg(64, 48), [
+      TestImages::exifSegment(TestImages::exif(6, FALSE)),
+      TestImages::iccSegment('CMYK'),
+    ]);
+    $file = $this->file($bytes, 'press.jpg');
+    $this->assertSame(0, $this->validate($file, ['ClientSideMediaGuard' => []]));
+    $clean = (string) file_get_contents((string) $file->getFileUri());
+    $this->assertSame([48, 64], array_slice((array) getimagesizefromstring($clean), 0, 2), 'Turned upright.');
+    $this->assertStringNotContainsString('ICC_PROFILE', $clean);
+  }
+
+  /**
+   * A file of another kind is never read in full.
+   */
+  public function testOtherFilesAreNotRead(): void {
+    $pdf = '%PDF-1.7' . str_repeat("\n% made-up document line", 1000000);
+    $file = $this->file($pdf, 'large.pdf');
+    unset($pdf);
+    memory_reset_peak_usage();
+    $before = memory_get_usage();
+    $this->assertSame(0, $this->validate($file, ['ClientSideMediaGuard' => []]));
+    // The file is 24 MB; reading it would raise the peak by as much.
+    $this->assertLessThan(4 * 1024 * 1024, memory_get_peak_usage() - $before);
+  }
+
+  /**
    * How many uploads the status report says kept metadata.
    */
   private function unremoved(): int {

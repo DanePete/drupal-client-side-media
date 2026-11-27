@@ -10,6 +10,8 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\File\FileExists;
 use Drupal\Core\File\FileSystemInterface;
+use Drupal\Core\StreamWrapper\StreamWrapperManager;
+use Drupal\Core\StreamWrapper\StreamWrapperManagerInterface;
 use Drupal\file\FileInterface;
 use Drupal\file\FileUsage\FileUsageInterface;
 use Psr\Log\LoggerInterface;
@@ -61,7 +63,50 @@ final class MetadataAudit {
     private readonly SettingsResolver $settingsResolver,
     #[Autowire(service: 'logger.channel.client_side_media')]
     private readonly LoggerInterface $logger,
+    private readonly StreamWrapperManagerInterface $streamWrapperManager,
+    #[Autowire(param: 'app.root')]
+    private readonly string $appRoot,
   ) {}
+
+  /**
+   * Refuses a backup directory that visitors could reach.
+   *
+   * Backups hold the originals with every bit of metadata being removed, GPS
+   * included, so they may only go to private files or to a directory on this
+   * server outside the web root: never public files, the temporary
+   * directory, or a remote scheme.
+   *
+   * @param string $directory
+   *   The directory.
+   *
+   * @throws \InvalidArgumentException
+   *   When it is not safe.
+   */
+  public function assertSafeBackupDirectory(string $directory): void {
+    $scheme = StreamWrapperManager::getScheme($directory);
+    if ($scheme !== FALSE) {
+      if ($scheme !== 'private') {
+        throw new \InvalidArgumentException(sprintf('Backups keep the original metadata, GPS included, so they cannot go in %s://. Use private:// or a directory outside the web root.', $scheme));
+      }
+      if (!$this->streamWrapperManager->isValidScheme('private')) {
+        throw new \InvalidArgumentException('Private files are not set up, so private:// cannot hold the backups.');
+      }
+      return;
+    }
+    if (!preg_match('#^([a-zA-Z]:)?[/\\\\]#', $directory)) {
+      throw new \InvalidArgumentException('A backup directory without a scheme must be an absolute path.');
+    }
+    // The nearest part of the path that exists says where it really is.
+    $existing = $directory;
+    while (!file_exists($existing) && dirname($existing) !== $existing) {
+      $existing = dirname($existing);
+    }
+    $real = realpath($existing);
+    $root = realpath($this->appRoot);
+    if ($real === FALSE || ($root !== FALSE && ($real === $root || str_starts_with($real, $root . DIRECTORY_SEPARATOR)))) {
+      throw new \InvalidArgumentException('Backups keep the original metadata, GPS included, so they cannot go inside the web root.');
+    }
+  }
 
   /**
    * Runs the audit.
@@ -74,7 +119,9 @@ final class MetadataAudit {
    *     creator and rights data.
    *   - ignore_field_settings: clean files whatever their fields say.
    *   - backup_dir: where originals are copied before they are changed; NULL
-   *     for no backup.
+   *     for no backup. It must be private files or a directory outside the
+   *     web root (see assertSafeBackupDirectory()), and its copies still hold
+   *     the original metadata, so they should be deleted once checked.
    *   - limit: stop after this many files; 0 for all.
    *   - batch_size: how many file entities to load at a time.
    *
@@ -106,6 +153,9 @@ final class MetadataAudit {
     $batch_size = max(1, min(1000, (int) $options['batch_size']));
     $limit = max(0, (int) $options['limit']);
     $backup_dir = $options['write'] && is_string($options['backup_dir']) && $options['backup_dir'] !== '' ? rtrim($options['backup_dir'], '/') : NULL;
+    if ($backup_dir !== NULL) {
+      $this->assertSafeBackupDirectory($backup_dir);
+    }
     if ($backup_dir !== NULL && !$this->fileSystem->prepareDirectory($backup_dir, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS)) {
       throw new \RuntimeException(sprintf('The backup directory %s cannot be written to.', $backup_dir));
     }

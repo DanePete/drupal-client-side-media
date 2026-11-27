@@ -86,7 +86,7 @@ final class ClientSideMediaCommands extends DrushCommands {
   #[CLI\Option(name: 'dry-run', description: 'Show what would change without writing. On by default; --no-dry-run writes.')]
   #[CLI\Option(name: 'location-only', description: 'Only touch files with a location, and remove only the location, keeping creator and rights data.')]
   #[CLI\Option(name: 'ignore-field-settings', description: 'Clean files even when a field using them keeps metadata or is not processed, or nothing uses them.')]
-  #[CLI\Option(name: 'backup-dir', description: 'Where to copy originals before cleaning. Defaults to private://client_side_media/backups/<date> when private files are set up.')]
+  #[CLI\Option(name: 'backup-dir', description: 'Where to copy originals before cleaning: private:// or a directory outside the web root. Defaults to private://client_side_media/backups/<date>. The copies keep their metadata; delete them once checked.')]
   #[CLI\Option(name: 'no-backup', description: 'Do not keep originals.')]
   #[CLI\Option(name: 'list', description: 'List each file with metadata and what happens to it, instead of totals.')]
   #[CLI\Option(name: 'limit', description: 'Stop after this many files; 0 for all.')]
@@ -136,6 +136,12 @@ final class ClientSideMediaCommands extends DrushCommands {
         if ($backup_dir === NULL) {
           throw new \RuntimeException(dt('Private files are not set up, so there is nowhere safe to keep the originals. Give --backup-dir, or --no-backup to discard them.'));
         }
+        try {
+          $this->audit->assertSafeBackupDirectory($backup_dir);
+        }
+        catch (\InvalidArgumentException $e) {
+          throw new \RuntimeException($e->getMessage(), 0, $e);
+        }
       }
       // A dry run first, so the confirmation can say how many files change.
       $preview = $this->audit->run($run);
@@ -158,6 +164,9 @@ final class ClientSideMediaCommands extends DrushCommands {
     }
 
     $result = $this->audit->run($run);
+    if ($write && is_string($run['backup_dir']) && $result['counts']['cleaned'] > 0) {
+      $this->logger()?->warning(dt('The originals are in @dir, with their metadata, GPS included. Delete them once you have checked the cleaned files.', ['@dir' => $run['backup_dir']]));
+    }
     if (!$write && $options['strip']) {
       $this->logger()?->notice(dt('Dry run: nothing was changed. Add --no-dry-run to clean these files.'));
     }

@@ -254,6 +254,9 @@ browser's name, so a browser that gains one starts using it with no update.
   is carried across a turn or resize.
 - **Mirrored orientations on ImageMagick** are kept as a tag, as only GD can
   mirror through Drupal's toolkit.
+- **A CMYK or gray JPEG turned or resized on the server loses its color
+  profile.** The toolkit writes RGB pixels, so only an RGB profile is carried
+  across; another kind would describe the wrong channels.
 - **Over the server budget, nothing is decoded.** Such an image is stored at
   its size, with its orientation tag, and the editor is told.
 
@@ -297,9 +300,14 @@ Browser side (`js/`, no build step):
 - `csm.heif.js` reads the HEIF container (ISO/IEC 23008-12), and only when
   the plan needs it: a HEIC to convert, or an AVIF the browser can do
   something with. Every count is checked against the bytes that would back
-  it and against fixed limits, and all the work is charged to one budget,
-  so a crafted file costs a few milliseconds at most and is then uploaded
-  as it is. It decodes HEIC in three ways, in order:
+  it and against fixed limits, and all the work is charged to one budget.
+  Item data is bounded by bytes as well: an item can never be larger than
+  the bytes it is taken from, overlapping extents counting each time, and a
+  file's items together can never be built into more than twice the file.
+  Only the primary image's EXIF is read, up to 1 MB, and the HEVC grid is
+  planned only where a decoder exists, within a pixel budget. So a crafted
+  file costs a few milliseconds at most and is then uploaded as it is. It
+  decodes HEIC in three ways, in order:
   1. The browser's own decoder, through `createImageBitmap` and then an
      image element (Safari).
   2. WebCodecs `ImageDecoder`.
@@ -429,12 +437,23 @@ overall deadline, falling back to the original.
     confirmation that says how many files change.
   - Originals are copied first to `--backup-dir`, by default
     `private://client_side_media/backups/<date>`, with a `manifest.csv`.
-    Without private files, give `--backup-dir` or `--no-backup`.
+    The backup directory must be private files or a directory on the server
+    outside the web root: public files, the temporary directory and remote
+    schemes are refused, since the copies keep everything being removed, GPS
+    included. Without private files, give `--backup-dir` or `--no-backup`.
+  - **Delete the backups once you have checked the cleaned files.** The
+    command says where they are after each write; nothing deletes them for
+    you.
   - Files are written through Drupal's file system service, with the site's
     permissions, and checked to still decode. Image style derivatives of
     each changed file are flushed.
-  - `--location-only` removes only the location (EXIF GPS, XMP that records
-    one, multi-picture extras), keeping creator and rights data.
+  - `--location-only` removes only the location: the GPS directory inside
+    the EXIF is zeroed in place; in XMP, the `exif:GPS*` properties and
+    IPTC's `LocationCreated` and `LocationShown` are blanked out, keeping the
+    packet's size and every other property (creator, rights, captions); and
+    multi-picture extras, which carry GPS of their own, are dropped. Comments,
+    IPTC and the rest of the EXIF stay. An XMP packet whose location cannot
+    be isolated that way is dropped whole.
   - It works in batches of file IDs (`--batch-size`), and `--limit` stops
     early. Remote stream wrappers are skipped.
 

@@ -1,3 +1,5 @@
+acmeville
+acsp
 alph
 anmf
 auxl
@@ -38,6 +40,7 @@ libvips
 luma
 mdat
 miaf
+mntr
 nclx
 northwind
 obus

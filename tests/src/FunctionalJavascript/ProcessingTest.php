@@ -7,6 +7,7 @@ namespace Drupal\Tests\client_side_media\FunctionalJavascript;
 use Drupal\client_side_media\Metadata\MetadataReport;
 use Drupal\client_side_media\Metadata\MetadataStripper;
 use Drupal\client_side_media\SettingsResolver;
+use Drupal\field\Entity\FieldConfig;
 use Drupal\Tests\client_side_media\TestImages;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
@@ -325,6 +326,16 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       'sniff' => 'heif',
     ], $parsed);
 
+    // An extent of length 0 runs to the end of the file, as HEIF allows.
+    $open = base64_encode(TestImages::heicGrid(TRUE));
+    $openEnded = $this->runInPage(<<<JS
+      (() => {
+        const info = csm.heif.readInfo(bytes('$open'), 'heif');
+        return csm.heif.hevcPlan(info.parsed).tiles.map((t) => t.data.length);
+      })()
+      JS);
+    $this->assertSame([12, 12, 12, 12], $openEnded);
+
     // The color space handed to the HEVC decoder, from the colr property:
     // nclx as given; with only an ICC profile, MIAF's defaults and the
     // profile's primaries, told apart by the red colorant.
@@ -423,6 +434,10 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $this->drupalGet('node/add/article');
     $iloc = base64_encode(TestImages::hostileHeif('iloc', 4000));
     $iref = base64_encode(TestImages::hostileHeif('iref', 160000));
+    // The re-review's shapes: overlapping extents, inside every count limit.
+    $exif = base64_encode(TestImages::hostileHeif('exif', 700));
+    $tiles = base64_encode(TestImages::hostileHeif('grid', 8));
+    $tiles64 = base64_encode(TestImages::hostileHeif('grid', 64));
     $grid = base64_encode(TestImages::heicGrid());
     $result = $this->runInPage(<<<JS
       (() => {
@@ -438,10 +453,31 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           } catch (e) {
             threw = String(e);
           }
-          return { ms: performance.now() - started, threw, wellFormed: info ? info.wellFormed : null };
+          const ms = performance.now() - started;
+          // Planning the HEVC decode, the other path that builds item data.
+          // It may refuse; it must do so quickly and without holding memory.
+          const heap = () => (performance.memory ? performance.memory.usedJSHeapSize : 0);
+          const heapBefore = heap();
+          const planStarted = performance.now();
+          let planned = null;
+          if (info && info.parsed) {
+            try {
+              planned = csm.heif.hevcPlan(info.parsed).tiles.length + ' tiles';
+            } catch (e) {
+              planned = 'refused: ' + e.message;
+            }
+          }
+          return {
+            ms,
+            planMs: performance.now() - planStarted,
+            heapMb: Math.round((heap() - heapBefore) / 1048576),
+            planned,
+            threw,
+            wellFormed: info ? info.wellFormed : null,
+          };
         };
         const out = { shapes: {}, fuzz: { runs: 0, maxMs: 0, threw: [], parsed: 0 } };
-        [['iloc', bytes('$iloc')], ['iref', bytes('$iref')]].forEach(([name, b]) => {
+        [['iloc', bytes('$iloc')], ['iref', bytes('$iref')], ['exif', bytes('$exif')], ['grid 8 x 8', bytes('$tiles')], ['grid 64 x 64', bytes('$tiles64')]].forEach(([name, b]) => {
           ['heif', 'avif'].forEach((format) => {
             out.shapes[name + ' ' + format] = read(b, format);
           });
@@ -468,7 +504,7 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           }
           const r = read(m, run % 4 < 2 ? 'heif' : 'avif');
           out.fuzz.runs += 1;
-          out.fuzz.maxMs = Math.max(out.fuzz.maxMs, r.ms);
+          out.fuzz.maxMs = Math.max(out.fuzz.maxMs, r.ms + r.planMs);
           if (r.threw) {
             out.fuzz.threw.push(run + ': ' + r.threw);
           }
@@ -482,8 +518,17 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       JS);
     foreach ($result['shapes'] as $name => $shape) {
       $this->assertNull($shape['threw'], $name);
-      $this->assertFalse($shape['wellFormed'], "$name is refused");
       $this->assertLessThan(250, $shape['ms'], $name);
+      $this->assertLessThan(250, $shape['planMs'], $name);
+      $this->assertLessThan(100, $shape['heapMb'], $name);
+      if (str_starts_with($name, 'iloc') || str_starts_with($name, 'iref')) {
+        $this->assertFalse($shape['wellFormed'], "$name is refused");
+      }
+      else {
+        // Well-formed boxes; the item data is what is refused.
+        $this->assertTrue($shape['wellFormed'], $name);
+        $this->assertStringStartsWith('refused: ', (string) $shape['planned'], $name);
+      }
     }
     $this->assertSame(600, $result['fuzz']['runs']);
     $this->assertSame([], $result['fuzz']['threw']);
@@ -504,6 +549,19 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $processed = $this->getSession()->evaluateScript('window.__csmProcessed[0]');
     $this->assertSame('unreadable', $processed[0]['reason']);
     $this->assertLessThan(1000, $processed[0]['ms']);
+    $this->assertSession()->elementNotExists('css', '[data-client-side-media-busy]');
+
+    // On a field that accepts HEIC as it is, the crafted grid goes up as a
+    // plain upload once the browser has found it cannot convert it.
+    $field = FieldConfig::load('node.article.field_attachment');
+    $this->assertInstanceOf(FieldConfig::class, $field);
+    $field->setSetting('file_extensions', 'heic pdf');
+    $field->save();
+    $this->setFieldSettings('field_attachment', []);
+    $hostile = TestImages::hostileHeif('grid', 8);
+    $this->drupalGet('node/add/article');
+    $this->choose('files[field_attachment_0]', [$this->fixture($hostile, 'IMG_2042.HEIC')]);
+    $this->assertSame(sha1($hostile), $this->waitForReceived()[0]['sha1']);
     $this->assertSession()->elementNotExists('css', '[data-client-side-media-busy]');
 
     $this->recordFigures('hostile', $result + ['widget' => $processed[0]]);
