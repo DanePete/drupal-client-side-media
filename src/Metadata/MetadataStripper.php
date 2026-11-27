@@ -56,24 +56,58 @@ final class MetadataStripper {
    * that resynchronises past the damage could still find metadata in it, so
    * the file is treated as not walked and re-encoded instead.
    */
-  private const XMP_LOCATION_NAME = '[\w.-]+:(?:[\w.-]*(?:latitude|longitude|longtitude|altitude|gps)[\w.-]*|lat|lon|lng|long|LocationCreated|LocationShown)';
-
-  /**
-   * What counts as a location in an XMP packet, case-insensitively.
-   *
-   * A property whose name speaks of GPS, latitude, longitude or altitude in
-   * any namespace (exif:GPSLatitude, DJI's drone-dji:GpsLatitude and its
-   * misspelt GpsLongtitude, drone-dji:AbsoluteAltitude, Camera:GPSXYAccuracy),
-   * a bare lat/lon property, IPTC's LocationCreated and LocationShown, or
-   * anything that looks like a decimal-degree pair.
-   */
-  private const XMP_LOCATION = '#' . self::XMP_LOCATION_NAME . '(?![\w.-])|-?\d{1,3}\.\d{4,}\s*[,;]\s*-?\d{1,3}\.\d{4,}#i';
-
   private const TAIL_SIGNATURES = [
     'jpeg' => ["Exif\x00\x00", 'http://ns.adobe.com/', "Photoshop 3.0\x00"],
     'png' => ['eXIf', 'tEXt', 'zTXt', 'iTXt'],
     'webp' => ['EXIF', 'XMP '],
   ];
+
+  /**
+   * What starts a look at an XMP property name, case-insensitively.
+   *
+   * The location words, or a bare lat/lon name anchored on the ':' or '<'
+   * before it. A literal alternation, so finding them is linear. Each hit is
+   * then examined in a bounded window: see xmpLocationNames().
+   */
+  private const XMP_NAME_HITS = '/latitude|longitude|longtitude|altitude|gps|locationcreated|locationshown|[:<](?:lat|lon|lng|long)(?![\w.-])/i';
+
+  /**
+   * The most names examined in one packet.
+   *
+   * A real packet names a location a few dozen times at most; one with more
+   * hits than this is treated as holding a location, without reading on.
+   */
+  public const XMP_MAX_NAMES = 1024;
+
+  /**
+   * The bytes an XML name is made of, as XMP writes them.
+   */
+  private const NAME_BYTES = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:';
+
+  /**
+   * Coordinates in a value, whatever the property is called.
+   *
+   * A decimal-degree pair with three or more decimals (about 100 m), or
+   * XMP's own GPSCoordinate form, DDD,MM.mmmmN or DDD,MM,SSN. Every
+   * quantifier is bounded and each branch can only start at the beginning of
+   * a number, so the match is linear however the bytes are arranged.
+   */
+  private const XMP_COORDINATES = '/(?:^|[^\d.])-?\d{1,3}\.\d{3,12}[ \t]{0,8}[,;][ \t]{0,8}-?\d{1,3}\.\d{3,12}(?!\d)|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,12}|,\d{1,2}(?:\.\d{1,12})?)[NSEW](?![a-z])/i';
+
+  /**
+   * The largest XMP packet examined for a location.
+   *
+   * A larger one is treated as holding a location: location-only cleaning
+   * drops it rather than reading it.
+   */
+  public const XMP_SCAN_LIMIT = 1048576;
+
+  /**
+   * The most location properties edited out of one packet.
+   *
+   * Real packets have a handful; a packet with more is dropped whole.
+   */
+  private const XMP_MAX_EDITS = 64;
 
   /**
    * Identifies the image format from its leading bytes.
@@ -919,7 +953,7 @@ final class MetadataStripper {
     // Extended XMP splits one packet across segments, so a property can
     // straddle two of them, and a UTF-16 packet does not match the patterns
     // below: neither is edited, both are dropped.
-    if (str_starts_with($xmp, 'http://ns.adobe.com/xmp/extension/') || self::isUtf16($xmp)) {
+    if (str_starts_with($xmp, 'http://ns.adobe.com/xmp/extension/') || self::isUtf16($xmp) || strlen($xmp) > self::XMP_SCAN_LIMIT) {
       return NULL;
     }
     return $located ? self::removeXmpLocation($xmp) : $xmp;
@@ -928,52 +962,150 @@ final class MetadataStripper {
   /**
    * Removes the location from an XMP packet, keeping everything else.
    *
-   * Every property XMP_LOCATION_NAME matches, case-insensitively and in any
-   * namespace, is removed, as an attribute or as an element, and replaced with
-   * spaces of the same length, so the packet keeps its size and stays
-   * well-formed XML. Namespace declarations are left alone. Creator, rights,
-   * captions and textual places (photoshop:City, Iptc4xmpCore:Location) are
-   * untouched. If anything that looks like a location remains, such as a
-   * decimal-degree pair under another name, the whole packet must go.
+   * Every property xmpLocationNames() finds is removed, as an attribute or as
+   * an element with its content, and replaced with spaces of the same
+   * length, so the packet keeps its size and stays well-formed XML.
+   * Namespace declarations are left alone. Creator, rights, captions and
+   * textual places (photoshop:City, Iptc4xmpCore:Location) are untouched.
+   * If anything that looks like a location remains, such as coordinates under
+   * another name, the whole packet must go. This removes structured location
+   * data; it does not read free text such as a caption that gives a place's
+   * coordinates in words, which only full removal guarantees to drop.
    *
    * @return string|null
-   *   The packet without its location, or NULL when a location is still
-   *   recognizable after that.
+   *   The packet without its location, or NULL when it must be dropped.
    */
   private static function removeXmpLocation(string $xmp): ?string {
-    $blank = static fn(array $m): string => str_repeat(' ', strlen($m[0]));
-    $name = '(' . self::XMP_LOCATION_NAME . ')(?=[\s/>])';
-    $patterns = [
-      // Elements, empty or with content.
-      '#<' . $name . '[^>]*?/>#si',
-      '#<' . $name . '[^>]*>.*?</\1\s*>#si',
-      // Attributes, in either quote style.
-      '#\s(?!xmlns:)' . self::XMP_LOCATION_NAME . '\s*=\s*(?:"[^"]*"|\'[^\']*\')#i',
-    ];
-    foreach ($patterns as $pattern) {
-      $xmp = (string) preg_replace_callback($pattern, $blank, $xmp);
+    $names = self::xmpLocationNames($xmp);
+    if ($names === NULL || count($names) > self::XMP_MAX_EDITS) {
+      return NULL;
     }
-    // What is left of the namespace declarations may still name a GPS
-    // namespace; only property names and values count now.
-    $rest = (string) preg_replace('#\sxmlns:[\w.-]+\s*=\s*(?:"[^"]*"|\'[^\']*\')#', '', $xmp);
-    return self::xmpHasLocation($rest) ? NULL : $xmp;
+    $len = strlen($xmp);
+    $blanked = 0;
+    foreach ($names as [$start, $end, $kind]) {
+      if ($start < $blanked) {
+        // Inside a property already removed.
+        continue;
+      }
+      $from = $start - 1;
+      if ($kind === 'attribute') {
+        $at = $end + strspn($xmp, " \t\r\n", $end);
+        $at += 1 + strspn($xmp, " \t\r\n", $at + 1);
+        $quote = $xmp[$at] ?? '';
+        $close = $quote === '"' || $quote === "'" ? strpos($xmp, $quote, $at + 1) : FALSE;
+        if ($close === FALSE) {
+          return NULL;
+        }
+        $to = $close;
+      }
+      elseif ($kind === 'element') {
+        $gt = strpos($xmp, '>', $end);
+        if ($gt === FALSE) {
+          return NULL;
+        }
+        if ($xmp[$gt - 1] === '/') {
+          $to = $gt;
+        }
+        else {
+          $closing = stripos($xmp, '</' . substr($xmp, $start, $end - $start), $gt);
+          $to = $closing === FALSE ? FALSE : strpos($xmp, '>', $closing);
+          if ($to === FALSE) {
+            return NULL;
+          }
+        }
+      }
+      else {
+        // A closing tag whose element was not found: not something to edit.
+        return NULL;
+      }
+      $xmp = substr_replace($xmp, str_repeat(' ', $to - $from + 1), $from, $to - $from + 1);
+      $blanked = $to + 1;
+    }
+    return strlen($xmp) === $len && !self::xmpHasLocation($xmp) ? $xmp : NULL;
   }
 
   /**
    * Whether an XMP packet records a location.
+   *
+   * A location property (see xmpLocationNames()), or coordinates in any
+   * value. A packet over XMP_SCAN_LIMIT is assumed to hold one. Every step is
+   * linear in the packet's length.
    */
   private static function xmpHasLocation(string $xmp): bool {
+    if (strlen($xmp) > self::XMP_SCAN_LIMIT) {
+      return TRUE;
+    }
     if (self::isUtf16($xmp)) {
       $xmp = str_replace("\x00", '', $xmp);
     }
-    return (bool) preg_match(self::XMP_LOCATION, $xmp);
+    $names = self::xmpLocationNames($xmp);
+    // A pattern that fails to run (FALSE) counts as a match.
+    return $names === NULL || $names !== [] || preg_match(self::XMP_COORDINATES, $xmp) !== 0;
+  }
+
+  /**
+   * Finds the location properties named in an XMP packet.
+   *
+   * A property whose name, in any namespace and any case, contains GPS,
+   * latitude, longitude (or DJI's misspelt longtitude) or altitude, is a bare
+   * lat, lon, lng or long, or is IPTC's LocationCreated or LocationShown;
+   * with a prefix or without. Each keyword hit is widened to the XML name
+   * around it, at most 128 characters each way, and counts only as an
+   * element or attribute name, never in text or in a namespace declaration.
+   * The search resumes after each name looked at, so the work is linear,
+   * and stops after XMP_MAX_NAMES of them.
+   *
+   * @return list<array{0: int, 1: int, 2: string}>|null
+   *   Start and end offset and kind ('element', 'attribute' or 'close') of
+   *   each name, in order; NULL when a name is too long to be a real one,
+   *   when there are too many to read, or when the pattern fails to run.
+   */
+  private static function xmpLocationNames(string $xmp): ?array {
+    $names = [];
+    $len = strlen($xmp);
+    $reached = 0;
+    $examined = 0;
+    while (($found = preg_match(self::XMP_NAME_HITS, $xmp, $match, PREG_OFFSET_CAPTURE, $reached)) === 1) {
+      if (++$examined > self::XMP_MAX_NAMES) {
+        return NULL;
+      }
+      [$word, $index] = $match[0];
+      // A bare name's hit starts at the ':' or '<' before it.
+      $at = $word[0] === ':' || $word[0] === '<' ? $index + 1 : $index;
+      $floor = max($reached, $at - 128);
+      $start = $at - strspn(strrev(substr($xmp, $floor, $at - $floor)), self::NAME_BYTES);
+      $end = $index + strlen($word);
+      $end += strspn($xmp, self::NAME_BYTES, $end, 128 - ($end - $at));
+      if (($start > 0 && $at - $start >= 128 && strspn($xmp, self::NAME_BYTES, $start - 1, 1)) || ($end < $len && $end - $at >= 128 && strspn($xmp, self::NAME_BYTES, $end, 1))) {
+        return NULL;
+      }
+      // Hits inside the name just looked at are not looked at again.
+      $reached = $end;
+      $name = strtolower(substr($xmp, $start, $end - $start));
+      if ($name === 'xmlns' || str_starts_with($name, 'xmlns:')) {
+        continue;
+      }
+      $before = $start > 0 ? $xmp[$start - 1] : '';
+      $after = $xmp[$end] ?? '';
+      if ($before === '<' && ($after === '' || str_contains(" \t\r\n/>", $after))) {
+        $names[] = [$start, $end, 'element'];
+      }
+      elseif ($before === '/' && $start > 1 && $xmp[$start - 2] === '<') {
+        $names[] = [$start, $end, 'close'];
+      }
+      elseif ($before !== '' && str_contains(" \t\r\n", $before) && ($xmp[$end + strspn($xmp, " \t\r\n", $end)] ?? '') === '=') {
+        $names[] = [$start, $end, 'attribute'];
+      }
+    }
+    // A pattern that fails to run counts like a name too long to read.
+    return $found === FALSE ? NULL : $names;
   }
 
   /**
    * Whether an XMP packet is encoded in UTF-16.
    */
   private static function isUtf16(string $xmp): bool {
-    return str_contains($xmp, "\xFE\xFF") || str_contains($xmp, "\xFF\xFE") || (bool) preg_match('#<\x00[?x]\x00|\x00<\x00[?x]#', $xmp);
+    return str_contains($xmp, "\xFE\xFF") || str_contains($xmp, "\xFF\xFE") || preg_match('#<\x00[?x]\x00|\x00<\x00[?x]#', $xmp) !== 0;
   }
 
   /**

@@ -57,12 +57,11 @@ final class MediaLibraryTest extends ClientSideMediaTestBase {
     $display = EntityFormDisplay::load('node.article.default');
     $this->assertInstanceOf(EntityFormDisplay::class, $display);
     $display->setComponent('field_media', ['type' => 'media_library_widget'])->save();
-    $this->drupalLogin($this->drupalCreateUser([
-      'create article content',
+    $this->grantCurrentUser([
       'create photo media',
       'view media',
       'access media overview',
-    ]));
+    ]);
   }
 
   /**

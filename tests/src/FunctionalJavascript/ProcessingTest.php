@@ -445,6 +445,8 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $fanout = base64_encode(TestImages::hostileHeif('fanout', 700));
     $distinct = base64_encode(TestImages::hostileHeif('distinct', 125));
     $manytiles = base64_encode(TestImages::hostileHeif('manytiles', 0));
+    // Re-check 3: two rotations on one item, each a full-size canvas.
+    $transforms = base64_encode(TestImages::hostileHeif('transforms', 0));
     $grid = base64_encode(TestImages::heicGrid());
     $result = $this->runInPage(<<<JS
       (() => {
@@ -495,6 +497,7 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           ['tile item with 178,500 associations', bytes('$fanout')],
           ['tile item with 125 properties', bytes('$distinct')],
           ['4,032 distinct tiles', bytes('$manytiles')],
+          ['two rotations on one item', bytes('$transforms')],
         ].forEach(([name, b]) => {
           ['heif', 'avif'].forEach((format) => {
             out.shapes[name + ' ' + format] = read(b, format);
@@ -547,6 +550,7 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       'tile item with 178,500 associations' => 'unreadable',
       'tile item with 125 properties' => 'unreadable',
       '4,032 distinct tiles' => 'plan refused',
+      'two rotations on one item' => 'unreadable',
     ];
     foreach ($result['shapes'] as $name => $shape) {
       $this->assertNull($shape['threw'], $name);
@@ -594,6 +598,63 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $this->assertSession()->elementNotExists('css', '[data-client-side-media-busy]');
 
     $this->recordFigures('hostile', $result + ['widget' => $processed[0]]);
+  }
+
+  /**
+   * XMP built to make a backtracking pattern stall is read in linear time.
+   *
+   * Re-check 3's blocker: 256 KB of word characters in a PNG's XMP took
+   * 44 s in csm.readInfo(), and a JPEG with five 64 KB XMP segments 13 s in
+   * each of readInfo() and stripLossless(). Every run from
+   * TestImages::adversarialRuns(), in a JPEG, a PNG and a WebP, must now be
+   * read and cleaned in under 50 ms each, and the browser must agree with the
+   * server on whether it holds a location. A packet over the 1 MB scan limit
+   * is not read at all: it counts as a location.
+   */
+  public function testAdversarialXmp(): void {
+    $this->drupalGet('node/add/article');
+    $server = new MetadataStripper();
+    // Warm the reader on an ordinary file first: what is measured is the
+    // pattern work, not the engine compiling the module's code.
+    $warm = base64_encode(TestImages::phonePng(64, 64));
+    $this->runInPage("(() => { csm.readInfo(bytes('$warm')); return true; })()");
+    $inputs = [];
+    foreach (TestImages::adversarialRuns() as $name => $run) {
+      foreach (TestImages::withXmp($run) as $format => $file) {
+        $inputs["$name $format"] = $file;
+      }
+    }
+    $inputs['five 64 KB XMP segments jpeg'] = TestImages::withXmp(substr(str_repeat('aZ_9', 82000), 0, 5 * 65000))['jpeg'];
+    $inputs['packet over the scan limit png'] = TestImages::withXmp(str_repeat('a', MetadataStripper::XMP_SCAN_LIMIT + 1))['png'];
+    $figures = [];
+    foreach ($inputs as $name => $file) {
+      $b64 = base64_encode($file);
+      $figures[$name] = $this->runInPage(<<<JS
+        (() => {
+          const b = bytes('$b64');
+          let started = performance.now();
+          const info = csm.readInfo(b);
+          const readMs = performance.now() - started;
+          started = performance.now();
+          const clean = csm.stripLossless(b, 1);
+          const stripMs = performance.now() - started;
+          return {
+            readMs,
+            stripMs,
+            located: info.found.includes(csm.Found.location),
+            cleaned: !!clean && clean.length < b.length,
+          };
+        })()
+        JS);
+      $this->assertLessThan(50, $figures[$name]['readMs'], "$name: read");
+      $this->assertLessThan(50, $figures[$name]['stripMs'], "$name: clean");
+      $this->assertTrue($figures[$name]['cleaned'], "$name: the XMP is removed");
+      $this->assertSame($server->inspect($file)->hasLocation(), $figures[$name]['located'], "$name: the browser and the server agree");
+    }
+    $this->assertTrue($figures['packet over the scan limit png']['located']);
+    $this->assertTrue($figures['keyword run png']['located'], 'A name too long to be real counts as a location.');
+    $this->assertFalse($figures['word characters png']['located']);
+    $this->recordFigures('adversarial', $figures);
   }
 
   /**

@@ -65,12 +65,7 @@ final class CkeditorTest extends ClientSideMediaTestBase {
     // The server never decodes here, so a resized, upright file can only
     // have come from the browser.
     $this->config('client_side_media.settings')->set('server_max_megapixels', 0)->save();
-    $this->drupalLogin($this->drupalCreateUser([
-      'create article content',
-      'edit own article content',
-      'access content',
-      'use text format test_format',
-    ]));
+    $this->grantCurrentUser(['use text format test_format']);
   }
 
   /**

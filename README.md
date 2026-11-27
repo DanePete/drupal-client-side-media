@@ -451,19 +451,26 @@ overall deadline, falling back to the original.
     - EXIF: the GPS directory is zeroed in place; the camera, date, creator
       and rights stay.
     - XMP: every property whose name speaks of GPS, latitude, longitude or
-      altitude, in any namespace and any case, is blanked out: `exif:GPS*`,
-      DJI's `drone-dji:GpsLatitude`, `GpsLongitude` (and the misspelt
-      `GpsLongtitude`), `AbsoluteAltitude` and `RelativeAltitude`,
-      `Camera:GPS*`, bare `geo:lat`/`geo:long`, and IPTC's `LocationCreated`
-      and `LocationShown`. The packet keeps its size, and creator, rights,
+      altitude, in any namespace and any case, with a prefix or without, is
+      blanked out: `exif:GPS*`, DJI's `drone-dji:GpsLatitude`, `GpsLongitude`
+      (and the misspelt `GpsLongtitude`), `AbsoluteAltitude` and
+      `RelativeAltitude`, `Camera:GPS*`, bare `geo:lat`/`geo:long`, a
+      prefix-less `<GPSLatitude xmlns="…">`, and IPTC's `LocationCreated` and
+      `LocationShown`. The packet keeps its size, and creator, rights,
       captions and every other property stay.
     - **Textual places stay:** `photoshop:City`, `State` and `Country`,
       `Iptc4xmpCore:Location` and `CountryCode`. Remove them with a full
       `--strip` if they matter.
-    - An XMP packet in which anything coordinate-shaped remains afterwards
-      (such as a decimal-degree pair under another name) is dropped whole, as
-      are extended XMP segments, UTF-16 packets and compressed PNG XMP, which
-      are not edited.
+    - An XMP packet in which anything coordinate-shaped remains afterwards is
+      dropped whole: XMP's own GPS form (`45,31.3860N`, `45,31,23N`) or a
+      decimal-degree pair with three or more decimals (`45.523,-122.677`,
+      about 100 m), under whatever name. So are extended XMP segments, UTF-16
+      packets, compressed PNG XMP, packets over 1 MB and packets that name a
+      location word more than 1,024 times, which are not edited.
+    - **It targets structured location data, not prose.** A caption or
+      description that gives a place in words or numbers (*"lat 45.52 lon
+      -122.67"*) is free text and stays. Only a full `--strip`, which removes
+      the whole packet, is guaranteed to leave no location behind.
     - Multi-picture extras, which carry GPS of their own, are dropped.
       Comments and IPTC stay.
   - It works in batches of file IDs (`--batch-size`), and `--limit` stops

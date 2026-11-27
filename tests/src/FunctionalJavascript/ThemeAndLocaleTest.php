@@ -56,7 +56,7 @@ final class ThemeAndLocaleTest extends ClientSideMediaTestBase {
     $this->container->get('theme_installer')->install(['claro']);
     $this->config('system.theme')->set('admin', 'claro')->save();
     $this->config('node.settings')->set('use_admin_theme', TRUE)->save();
-    $this->drupalLogin($this->drupalCreateUser(['create article content', 'view the administration theme']));
+    $this->grantCurrentUser(['view the administration theme']);
     $this->drupalGet('node/add/article');
     $this->assertStringContainsString('claro', (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")'));
     $this->uploadAndCheck('files[field_gallery_0][]');
@@ -71,7 +71,7 @@ final class ThemeAndLocaleTest extends ClientSideMediaTestBase {
     $this->container->get('theme_installer')->install(['default_admin']);
     $this->config('system.theme')->set('admin', 'default_admin')->save();
     $this->config('node.settings')->set('use_admin_theme', TRUE)->save();
-    $this->drupalLogin($this->drupalCreateUser(['create article content', 'view the administration theme']));
+    $this->grantCurrentUser(['view the administration theme']);
     $this->drupalGet('node/add/article');
     $this->assertStringContainsString('default_admin', (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")'));
     $this->uploadAndCheck('files[field_gallery_0][]');

@@ -199,7 +199,7 @@ final class SecureContextTest extends ClientSideMediaTestBase {
    * The settings page reports what this browser can do.
    */
   public function testCapabilityReport(): void {
-    $this->drupalLogin($this->drupalCreateUser(['administer client side media']));
+    $this->grantCurrentUser(['administer client side media']);
     $this->drupalGet('admin/config/media/client-side-media');
     $this->assertSession()->waitForElement('css', '.client-side-media-capabilities__list');
     $report = $this->assertSession()->elementExists('css', '[data-client-side-media-capabilities]');

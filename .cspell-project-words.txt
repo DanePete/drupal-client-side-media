@@ -13,6 +13,7 @@ dimg
 fanout
 fourcc
 ftyp
+gpslatitude
 gpsxy
 hdlr
 heim
@@ -40,6 +41,8 @@ libavif
 libde
 libheif
 libvips
+locationcreated
+locationshown
 longtitude
 luma
 manytiles
@@ -48,6 +51,7 @@ miaf
 mntr
 nclx
 northwind
+nsew
 obus
 pitm
 psnr

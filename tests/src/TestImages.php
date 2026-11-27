@@ -402,7 +402,7 @@ final class TestImages {
    *
    * @param string $shape
    *   The shape: 'iloc', 'iref', 'exif', 'grid', 'auxc', 'auxl', 'fanout',
-   *   'distinct' or 'manytiles'.
+   *   'distinct', 'manytiles' or 'transforms'.
    * @param int $count
    *   Items for 'iloc', reference boxes for 'iref', EXIF items for 'exif',
    *   tiles per side for 'grid', runs of 255 associations for 'auxc' and
@@ -431,6 +431,15 @@ final class TestImages {
     }
 
     $hvcc = "\x01\x01" . pack('N', 0x60000000) . "\xB0\x00\x00\x00\x00\x00" . chr(93) . "\xF0\x00\xFC\xFD\xF8\xF8\x00\x00\x0F\x00";
+    if ($shape === 'transforms') {
+      // Re-check 3: two rotations on one item, each of which would cost a
+      // full-size canvas; HEIF allows one of each transforming property.
+      $ipco = $box('ipco', $full('ispe', 0, pack('NN', 4032, 3024)) . $box('hvcC', $hvcc) . $box('irot', "\x01") . $box('imir', "\x00") . $box('irot', "\x03"));
+      $ipma = $full('ipma', 0, pack('N', 1) . pack('n', 1) . "\x05\x81\x82\x03\x04\x05");
+      $iinf = $full('iinf', 0, pack('n', 1) . $full('infe', 2, pack('nn', 1, 0) . 'hvc1' . "\x00"));
+      $iloc = $full('iloc', 1, "\x44\x00" . pack('n', 1) . pack('nnnn', 1, 1, 0, 1) . pack('NN', 0, 8));
+      return $ftyp . $full('meta', 0, $hdlr . $pitm . $iinf . $iloc . $box('iprp', $ipco . $ipma) . $box('idat', str_repeat("\x00", 8)));
+    }
     if (in_array($shape, ['auxc', 'auxl', 'fanout', 'distinct'], TRUE)) {
       // Re-check 2: property associations that make every reader of an
       // item's properties pay again. 'auxc': the primary names a 1 MB auxC
@@ -438,7 +447,7 @@ final class TestImages {
       // primary's auxl references, names that box once. 'fanout': a 64 x 64
       // grid whose tiles all name one item that has $count x 255
       // associations to one cheap box. 'distinct': that item has $count
-      // different property boxes instead.
+      // different auxC boxes instead.
       $props = $full('ispe', 0, pack('NN', 4032, 3024)) . $box('hvcC', $hvcc);
       $grid = $shape === 'fanout' || $shape === 'distinct';
       if ($shape === 'auxc' || $shape === 'auxl') {
@@ -449,7 +458,7 @@ final class TestImages {
       }
       else {
         for ($i = 0; $i < $count; $i++) {
-          $props .= $box('irot', chr($i & 3));
+          $props .= $full('auxC', 0, 'urn:example:' . $i . "\x00");
         }
       }
       $ipco = $box('ipco', $props);
@@ -557,6 +566,59 @@ final class TestImages {
     $head = strlen($build(0));
     $filler = max(0, $target - $head - 8);
     return $build($head + 8 + $filler) . $box('mdat', str_repeat("\x00", $filler));
+  }
+
+  /**
+   * Runs of bytes built to make a backtracking pattern work hard.
+   *
+   * Each is 256 KB: word characters, digits, colons, dotted digits, a
+   * keyword repeated, bare names repeated, and a seeded mix of the
+   * characters XML names and coordinates are made of.
+   *
+   * @return array<string, string>
+   *   The runs, by name.
+   */
+  public static function adversarialRuns(): array {
+    $size = 256 * 1024;
+    $fill = static fn(string $unit): string => substr(str_repeat($unit, intdiv($size, strlen($unit)) + 1), 0, $size);
+    mt_srand(3);
+    $alphabet = 'aZ9_.-:,; =<>/"' . "\t";
+    $mixed = '';
+    for ($i = 0; $i < $size; $i++) {
+      $mixed .= $alphabet[mt_rand(0, strlen($alphabet) - 1)];
+    }
+    return [
+      'word characters' => $fill('aZ_9'),
+      'digits' => $fill('1234567890'),
+      'colons' => $fill(':'),
+      'dotted digits' => $fill('1.1,'),
+      'keyword run' => $fill('gpslatitude'),
+      'bare names' => $fill(':lat<lon'),
+      'mixed' => $mixed,
+    ];
+  }
+
+  /**
+   * Wraps an XMP packet, or any bytes, in a JPEG, a PNG and a WebP.
+   *
+   * The JPEG gets as many 64 KB XMP segments as it takes.
+   *
+   * @return array<string, string>
+   *   'jpeg', 'png' and 'webp' files.
+   */
+  public static function withXmp(string $xmp): array {
+    $segments = [];
+    foreach (str_split($xmp, 65000) as $part) {
+      $segments[] = self::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $part);
+    }
+    $chunk = static fn(string $type, string $data): string => $type . pack('V', strlen($data)) . $data . (strlen($data) % 2 ? "\x00" : '');
+    $vp8x = $chunk('VP8X', chr(0x04) . "\x00\x00\x00" . substr(pack('V', 7), 0, 3) . substr(pack('V', 7), 0, 3));
+    $extended = $vp8x . substr(self::webp(8, 8), 12) . $chunk('XMP ', $xmp);
+    return [
+      'jpeg' => self::withSegments(self::jpeg(8, 8), $segments),
+      'png' => self::pngWithChunks(self::png(8, 8), [self::pngChunk('iTXt', "XML:com.adobe.xmp\x00\x00\x00\x00\x00" . $xmp)]),
+      'webp' => 'RIFF' . pack('V', 4 + strlen($extended)) . 'WEBP' . $extended,
+    ];
   }
 
   /**

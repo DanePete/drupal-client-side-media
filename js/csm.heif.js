@@ -405,6 +405,18 @@
                 if (entry.props.length >= LIMITS.associations) {
                   throw new Error('Too many properties on one item');
                 }
+                // HEIF allows one property of each transforming kind per
+                // item; each would otherwise cost a full-size canvas.
+                const { type } = properties[index - 1];
+                if (['clap', 'irot', 'imir'].includes(type)) {
+                  if (!entry.transformTypes) {
+                    entry.transformTypes = new Set();
+                  }
+                  if (entry.transformTypes.has(type)) {
+                    throw new Error('Repeated transform property');
+                  }
+                  entry.transformTypes.add(type);
+                }
                 entry.propIndexes.add(index);
                 entry.props.push(properties[index - 1]);
               }

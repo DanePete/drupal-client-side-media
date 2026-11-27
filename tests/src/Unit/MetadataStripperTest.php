@@ -322,6 +322,134 @@ final class MetadataStripperTest extends UnitTestCase {
   }
 
   /**
+   * The value and name forms re-check 3 found getting past the safety net.
+   *
+   * XMP's own GPSCoordinate form under a name with no GPS in it, a decimal
+   * pair with three decimals (about 100 m), and a location element with no
+   * prefix: each is removed, or its packet dropped. Free text that gives a
+   * place in words is not structured location data and stays; only full
+   * removal guarantees to drop it, as the README says.
+   */
+  public function testLocationOnlyGapForms(): void {
+    $packet = static fn(string $attributes, string $elements = ''): string => '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+      . '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:acme="http://example.test/acme/"' . $attributes . '>'
+      . $elements . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Acme Studio</rdf:li></rdf:Alt></dc:rights>'
+      . '</rdf:Description></rdf:RDF></x:xmpmeta>';
+    $jpeg = static fn(string $xmp): string => TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $xmp)]);
+    $cases = [
+      'degrees and decimal minutes' => [$packet(' acme:Where="45,31.3860N 122,40.5900W"'), '45,31'],
+      'degrees, minutes and seconds' => [$packet(' acme:Where="45,31,23N"'), '45,31'],
+      'a pair with three decimals' => [$packet(' acme:Spot="45.523,-122.677"'), '45.523'],
+      'a spaced pair' => [$packet(' acme:Spot="45.523 ; -122.677"'), '45.523'],
+      'an element with no prefix' => [
+        $packet('', '<GPSLatitude xmlns="http://ns.adobe.com/exif/1.0/">45,31.3860N</GPSLatitude>'),
+        '45,31',
+      ],
+      'another element with no prefix' => [
+        $packet('', '<Latitude xmlns="http://example.test/geo/">north</Latitude>'),
+        'north',
+      ],
+    ];
+    foreach ($cases as $label => [$xmp, $coordinate]) {
+      $this->assertTrue($this->stripper->inspect($jpeg($xmp))->hasLocation(), "$label: seen");
+      $clean = (string) $this->stripper->strip($jpeg($xmp), 1, TRUE);
+      $this->assertStringNotContainsString($coordinate, $clean, $label);
+      $this->assertFalse($this->stripper->inspect($clean)->hasLocation(), "$label: none left");
+    }
+    // A named element is edited out in place, so the rest of the packet stays.
+    $clean = (string) $this->stripper->strip($jpeg($cases['an element with no prefix'][0]), 1, TRUE);
+    $this->assertStringContainsString('Acme Studio', $clean);
+
+    // Not location: version numbers, a two-decimal pair, a crop, a namespace
+    // that has gps in its name, the word in a caption, and free text.
+    $kept = [
+      $packet(' xmp:CreatorTool="Acme Cam 1.2.3" acme:Tool="Acme 12.004, build 3.100" acme:Crop="0.25,0.75"'),
+      $packet(' xmlns:gps="http://example.test/gps/"'),
+      $packet('', '<dc:description>GPS was off; lat 45.52 lon -122.67</dc:description>'),
+    ];
+    foreach ($kept as $index => $xmp) {
+      $this->assertFalse($this->stripper->inspect($jpeg($xmp))->hasLocation(), "Kept $index");
+      $this->assertStringContainsString('Acme Studio', (string) $this->stripper->strip($jpeg($xmp), 1, TRUE), "Kept $index");
+    }
+  }
+
+  /**
+   * XMP built to make a backtracking pattern stall is read in linear time.
+   *
+   * Each 256 KB run, in a JPEG, a PNG and a WebP, through the report, the
+   * full clean and the location-only clean: under 50 ms each.
+   */
+  #[DataProvider('adversarialRunProvider')]
+  public function testAdversarialXmpIsLinear(string $name): void {
+    $run = TestImages::adversarialRuns()[$name];
+    foreach (TestImages::withXmp($run) as $format => $file) {
+      [$report, $ms] = self::timed(fn() => $this->stripper->inspect($file));
+      $this->assertLessThan(50, $ms, "$name $format: inspect");
+      [$clean, $ms] = self::timed(fn() => $this->stripper->strip($file));
+      $this->assertLessThan(50, $ms, "$name $format: strip");
+      $this->assertNotNull($clean);
+      $this->assertStringNotContainsString(substr($run, 0, 64), $clean, "$name $format");
+      [$located, $ms] = self::timed(fn() => $this->stripper->strip($file, 1, TRUE));
+      $this->assertLessThan(50, $ms, "$name $format: location-only");
+      $this->assertNotNull($located);
+      $this->assertFalse($this->stripper->inspect($located)->hasLocation(), "$name $format: location-only leaves none");
+      $this->assertInstanceOf(MetadataReport::class, $report);
+    }
+  }
+
+  /**
+   * Runs a step and measures it.
+   *
+   * @return array{0: mixed, 1: float}
+   *   What the step returned, and how long it took in milliseconds.
+   */
+  private static function timed(callable $step): array {
+    $start = hrtime(TRUE);
+    $result = $step();
+    return [$result, (hrtime(TRUE) - $start) / 1e6];
+  }
+
+  /**
+   * The adversarial runs, by name.
+   *
+   * @return array<string, array{string}>
+   *   One case per run.
+   */
+  public static function adversarialRunProvider(): array {
+    $cases = [];
+    foreach (array_keys(TestImages::adversarialRuns()) as $name) {
+      $cases[$name] = [$name];
+    }
+    return $cases;
+  }
+
+  /**
+   * The reviewer's two files, and a packet over the scan limit.
+   *
+   * Five 64 KB XMP segments of word characters, which took 13 s in the
+   * browser; and a packet over XMP_SCAN_LIMIT, which is not read at all: it
+   * counts as a location, and location-only cleaning drops it.
+   */
+  public function testXmpScanLimit(): void {
+    $five = TestImages::withXmp(substr(str_repeat('aZ_9', 82000), 0, 5 * 65000))['jpeg'];
+    $start = hrtime(TRUE);
+    $this->assertFalse($this->stripper->inspect($five)->hasLocation());
+    $this->assertNotNull($this->stripper->strip($five, 1, TRUE));
+    $this->assertLessThan(50, (hrtime(TRUE) - $start) / 1e6);
+
+    // A JPEG's XMP segment cannot be that large; a PNG or WebP chunk can.
+    $over = TestImages::withXmp(str_repeat('a', MetadataStripper::XMP_SCAN_LIMIT + 1));
+    unset($over['jpeg']);
+    foreach ($over as $format => $file) {
+      $this->assertTrue($this->stripper->inspect($file)->hasLocation(), $format);
+      $clean = (string) $this->stripper->strip($file, 1, TRUE);
+      $this->assertStringNotContainsString('aaaaaaaa', $clean, $format);
+    }
+    $under = TestImages::withXmp(str_repeat('a', MetadataStripper::XMP_SCAN_LIMIT - 64))['png'];
+    $this->assertFalse($this->stripper->inspect($under)->hasLocation());
+  }
+
+  /**
    * Cleaning is checked with readers other than the module's own.
    *
    * PHP's EXIF reader, and the plain bytes of every marker the fixtures

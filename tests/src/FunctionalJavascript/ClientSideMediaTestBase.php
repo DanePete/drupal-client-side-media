@@ -7,6 +7,7 @@ namespace Drupal\Tests\client_side_media\FunctionalJavascript;
 use Drupal\FunctionalJavascriptTests\DrupalSelenium2Driver;
 use Drupal\FunctionalJavascriptTests\WebDriverTestBase;
 use Drupal\Tests\client_side_media\Traits\ClientSideMediaTestTrait;
+use Drupal\user\Entity\Role;
 
 /**
  * Base class for the browser tests: an article form and upload helpers.
@@ -32,6 +33,25 @@ abstract class ClientSideMediaTestBase extends WebDriverTestBase {
     parent::setUp();
     $this->createArticleWithFields();
     $this->drupalLogin($this->drupalCreateUser(['create article content', 'edit own article content', 'access content']));
+  }
+
+  /**
+   * Gives the signed-in user more permissions, without signing in again.
+   *
+   * Signing out and in again goes through a confirmation form whose submit
+   * WebDriver does not wait for; on a busy machine the next page can load
+   * while the old session is still signed in, and the login form is missing.
+   *
+   * @param list<string> $permissions
+   *   The permissions to add.
+   */
+  protected function grantCurrentUser(array $permissions): void {
+    $this->assertNotFalse($this->loggedInUser);
+    $roles = $this->loggedInUser->getRoles(TRUE);
+    $this->assertCount(1, $roles);
+    $role = Role::load(reset($roles));
+    $this->assertInstanceOf(Role::class, $role);
+    $this->grantPermissions($role, $permissions);
   }
 
   /**

@@ -33,16 +33,28 @@
   const PNG_METADATA_CHUNKS = ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME'];
 
   /**
-   * What counts as a location in an XMP packet, as MetadataStripper reads it.
+   * How an XMP location is found; the same rules as MetadataStripper.
    *
-   * A property whose name speaks of GPS, latitude, longitude or altitude in
-   * any namespace (exif:GPSLatitude, DJI's drone-dji:GpsLatitude and its
-   * misspelt GpsLongtitude, drone-dji:AbsoluteAltitude), a bare lat/lon
-   * property, IPTC's LocationCreated and LocationShown, or anything that
-   * looks like a decimal-degree pair.
+   * Keywords first, with a literal alternation, which is linear; each hit is
+   * then examined in a bounded window (see xmpLocationNamed()). Coordinates
+   * in a value are matched with bounded quantifiers that can only start at
+   * the beginning of a number. No pattern here can backtrack over a long run.
    */
-  const XMP_LOCATION =
-    /[\w.-]+:(?:[\w.-]*(?:latitude|longitude|longtitude|altitude|gps)[\w.-]*|lat|lon|lng|long|LocationCreated|LocationShown)(?![\w.-])|-?\d{1,3}\.\d{4,}\s*[,;]\s*-?\d{1,3}\.\d{4,}/i;
+  const XMP_NAME_HITS =
+    /latitude|longitude|longtitude|altitude|gps|locationcreated|locationshown|[:<](?:lat|lon|lng|long)(?![\w.-])/gi;
+  const XMP_COORDINATES =
+    /(?:^|[^\d.])-?\d{1,3}\.\d{3,12}[ \t]{0,8}[,;][ \t]{0,8}-?\d{1,3}\.\d{3,12}(?!\d)|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,12}|,\d{1,2}(?:\.\d{1,12})?)[NSEW](?![a-z])/i;
+
+  /**
+   * The largest XMP packet examined; a larger one is assumed to hold a
+   * location.
+   */
+  const XMP_SCAN_LIMIT = 1048576;
+
+  /**
+   * The most names examined in one packet; past it, a location is assumed.
+   */
+  const XMP_MAX_NAMES = 1024;
   const MAX_IFD_ENTRIES = 1000;
 
   /**
@@ -193,6 +205,117 @@
   };
 
   /**
+   * Whether a byte can be part of an XML name as XMP writes them.
+   *
+   * @param {number} c
+   *   The character code.
+   *
+   * @return {boolean}
+   *   TRUE for letters, digits, '_', '-', '.' and ':'.
+   */
+  function isNameCode(c) {
+    return (
+      (c >= 48 && c <= 58) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 95 ||
+      c === 45 ||
+      c === 46
+    );
+  }
+
+  /**
+   * Whether an XMP packet names a location property.
+   *
+   * A property whose name, in any namespace and any case, contains GPS,
+   * latitude, longitude (or DJI's misspelt longtitude) or altitude, is a
+   * bare lat, lon, lng or long, or is IPTC's LocationCreated or
+   * LocationShown; with a prefix or without. Each keyword hit is widened to
+   * the XML name around it, at most 128 characters each way, and counts only
+   * as an element or attribute name. A longer name counts too: no real one
+   * is that long. The search resumes after each name looked at, and stops
+   * with a location assumed after XMP_MAX_NAMES of them.
+   *
+   * @param {string} text
+   *   The packet.
+   *
+   * @return {boolean}
+   *   TRUE when one is found.
+   */
+  function xmpLocationNamed(text) {
+    const len = text.length;
+    const space = (c) => c === 32 || c === 9 || c === 13 || c === 10;
+    const pattern = XMP_NAME_HITS;
+    pattern.lastIndex = 0;
+    let m = pattern.exec(text);
+    let reached = 0;
+    let examined = 0;
+    while (m !== null) {
+      examined += 1;
+      if (examined > XMP_MAX_NAMES) {
+        return true;
+      }
+      // A bare name's hit starts at the ':' or '<' before it.
+      const first = m[0].charCodeAt(0);
+      const at = first === 58 || first === 60 ? m.index + 1 : m.index;
+      let start = at;
+      while (
+        start > reached &&
+        at - start < 128 &&
+        isNameCode(text.charCodeAt(start - 1))
+      ) {
+        start -= 1;
+      }
+      let end = m.index + m[0].length;
+      while (end < len && end - at < 128 && isNameCode(text.charCodeAt(end))) {
+        end += 1;
+      }
+      if (
+        (start > 0 &&
+          at - start >= 128 &&
+          isNameCode(text.charCodeAt(start - 1))) ||
+        (end < len && end - at >= 128 && isNameCode(text.charCodeAt(end)))
+      ) {
+        return true;
+      }
+      reached = end;
+      const c = text.charCodeAt(start);
+      const declaration =
+        (c === 120 || c === 88) &&
+        /^xmlns(?::|$)/i.test(text.slice(start, Math.min(end, start + 6)));
+      if (!declaration) {
+        const before = start > 0 ? text.charCodeAt(start - 1) : -1;
+        const after = end < len ? text.charCodeAt(end) : -1;
+        // An element, '<name' followed by a space, '/', '>' or the end.
+        if (
+          before === 60 &&
+          (after === -1 || space(after) || after === 47 || after === 62)
+        ) {
+          return true;
+        }
+        // A closing tag, '</name'.
+        if (before === 47 && start > 1 && text.charCodeAt(start - 2) === 60) {
+          return true;
+        }
+        // An attribute, ' name =' .
+        if (space(before)) {
+          let k = end;
+          while (k < len && space(text.charCodeAt(k))) {
+            k += 1;
+          }
+          if (text.charCodeAt(k) === 61) {
+            return true;
+          }
+        }
+      }
+      // Hits inside the name just looked at are not looked at again.
+      pattern.lastIndex = end;
+      m = pattern.exec(text);
+    }
+    return false;
+  }
+
+  /**
    * Whether an XMP packet records a location.
    *
    * @param {Uint8Array} b
@@ -202,12 +325,15 @@
    *   TRUE when GPS or location tags are present.
    */
   function xmpHasLocation(b) {
+    if (b.length > XMP_SCAN_LIMIT) {
+      return true;
+    }
     let text = new TextDecoder('latin1').decode(b);
     // A UTF-16 packet is read with its zero bytes taken out.
     if (/\xfe\xff|\xff\xfe|<\0[?x]\0|\0<\0[?x]/.test(text)) {
       text = text.replace(/\0/g, '');
     }
-    return XMP_LOCATION.test(text);
+    return xmpLocationNamed(text) || XMP_COORDINATES.test(text);
   }
 
   /**
