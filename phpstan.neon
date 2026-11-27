@@ -12,3 +12,12 @@ parameters:
     - theme
     - profile
   reportUnmatchedIgnoredErrors: false
+  ignoreErrors:
+    # Drupal 12 declares KernelTestBase::$container as ?ContainerBuilder,
+    # because register() fills it in before setUp(); it is never NULL while
+    # a test method runs. Drupal 11 leaves the property untyped, so this
+    # matches only on 12.
+    -
+      identifier: method.nonObject
+      message: '#^Cannot call method \w+\(\) on Drupal\\Core\\DependencyInjection\\ContainerBuilder\|null\.$#'
+      path: tests/src/*

@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: format sniffing, header reading and lossless cleaning.
+ * Client-Side Media: format sniffing, header reading and lossless cleaning.
  *
  * Everything here works on bytes and needs no canvas, so it runs in every
  * browser. The metadata rules match

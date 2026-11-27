@@ -735,9 +735,9 @@ final class TestImages {
       // namespace, and the exemption follows the namespace, not the prefix.
       'a location name in the Camera Raw namespace' => [$packet(' crs:GPSLatitude="45,31.3860N"'), TRUE, '45,31'],
       'a crs prefix bound to another namespace' => [
-        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-        . '<rdf:Description rdf:about="" xmlns:crs="http://example.test/not-camera-raw/" crs:Spot="45.5231 -122.6765"/>'
-        . '</rdf:RDF></x:xmpmeta>',
+        ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+          . '<rdf:Description rdf:about="" xmlns:crs="http://example.test/not-camera-raw/" crs:Spot="45.5231 -122.6765"/>'
+          . '</rdf:RDF></x:xmpmeta>'),
         TRUE,
         '45.5231',
       ],

@@ -37,9 +37,24 @@ final class ThemeAndLocaleTest extends ClientSideMediaTestBase {
   }
 
   /**
+   * Skips a test of a theme this codebase does not have.
+   *
+   * Drupal 12 core ships neither Olivero nor Claro (both moved to contrib),
+   * so on 12 these run only where the contrib theme is installed. The same
+   * uploads are covered there by testDefaultAdmin() and the Stark-themed
+   * tests.
+   */
+  private function requireTheme(string $theme): void {
+    if (!array_key_exists($theme, $this->container->get('extension.list.theme')->getList())) {
+      $this->markTestSkipped("The $theme theme is not in this codebase (Drupal 12 core does not ship it).");
+    }
+  }
+
+  /**
    * Olivero, as a site's front-end theme for its node forms.
    */
   public function testOlivero(): void {
+    $this->requireTheme('olivero');
     $this->container->get('theme_installer')->install(['olivero']);
     $this->config('system.theme')->set('default', 'olivero')->save();
     $this->config('node.settings')->set('use_admin_theme', FALSE)->save();
@@ -53,6 +68,7 @@ final class ThemeAndLocaleTest extends ClientSideMediaTestBase {
    * Claro, as the admin theme, with a multiple-value field.
    */
   public function testClaro(): void {
+    $this->requireTheme('claro');
     $this->container->get('theme_installer')->install(['claro']);
     $this->config('system.theme')->set('admin', 'claro')->save();
     $this->config('node.settings')->set('use_admin_theme', TRUE)->save();

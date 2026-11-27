@@ -33,7 +33,7 @@ final class SettingsResolverTest extends UnitTestCase {
         'defaults' => SettingsResolver::FALLBACK,
       ],
     ]);
-    return new SettingsResolver($config, $this->createMock(ImageFactory::class), $this->createMock(ModuleHandlerInterface::class));
+    return new SettingsResolver($config, $this->createStub(ImageFactory::class), $this->createStub(ModuleHandlerInterface::class));
   }
 
   /**

@@ -2,6 +2,6 @@ client_side_media.settings:
   path: '/admin/config/media/client-side-media'
   defaults:
     _form: '\Drupal\client_side_media\Form\SettingsForm'
-    _title: 'Client-side media'
+    _title: 'Client-Side Media'
   requirements:
     _permission: 'administer client side media'

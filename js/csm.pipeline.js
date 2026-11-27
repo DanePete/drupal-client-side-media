@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: deciding what to do with a file, and doing it.
+ * Client-Side Media: deciding what to do with a file, and doing it.
  *
  * The rules, in order of importance:
  * - Never make a file worse than the server would. Anything this code cannot

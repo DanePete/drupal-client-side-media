@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: prepares images dropped or pasted into CKEditor 5.
+ * Client-Side Media: prepares images dropped or pasted into CKEditor 5.
  *
  * CKEditor 5 uploads images through its FileRepository plugin: each file
  * gets a loader, and the loader hands its file to the upload adapter (core's

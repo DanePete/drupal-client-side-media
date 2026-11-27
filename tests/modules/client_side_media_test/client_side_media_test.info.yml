@@ -1,4 +1,4 @@
-name: 'Client-side media test'
+name: 'Client-Side Media test'
 type: module
 description: 'Records uploads as the server receives them, and simulates browsers without support.'
 package: Testing

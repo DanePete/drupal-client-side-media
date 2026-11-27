@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: AVIF encoding with the browser's own AV1 encoder.
+ * Client-Side Media: AVIF encoding with the browser's own AV1 encoder.
  *
  * No browser's canvas can write AVIF: asking for image/avif quietly returns a
  * PNG. But an AVIF file is one AV1 key frame in a HEIF container, and

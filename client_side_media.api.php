@@ -2,7 +2,7 @@
 
 /**
  * @file
- * Hooks provided by the Client-side media module.
+ * Hooks provided by the Client-Side Media module.
  */
 
 declare(strict_types=1);

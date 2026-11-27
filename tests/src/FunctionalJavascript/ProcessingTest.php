@@ -153,6 +153,29 @@ final class ProcessingTest extends ClientSideMediaTestBase {
   }
 
   /**
+   * A secure page with no HEIC decoder at all points to another browser.
+   *
+   * What Chrome without an HEVC decoder on a Mac shows. The page is made to
+   * look like one: secure, on macOS. Its real origin is still insecure, so
+   * WebCodecs stays hidden and nothing can decode the photo. There is no
+   * server fallback for HEIC, so the photo is refused, not uploaded.
+   */
+  public function testHeicWithNoDecoder(): void {
+    $this->drupalGet('node/add/article');
+    $this->getSession()->executeScript(<<<'JS'
+      Object.defineProperty(window, 'isSecureContext', { get: () => true, configurable: true });
+      Object.defineProperty(navigator, 'userAgentData', { get: () => ({ platform: 'macOS' }), configurable: true });
+      Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel', configurable: true });
+      JS);
+    $this->assertTrue($this->getSession()->evaluateScript('window.isSecureContext === true && typeof window.VideoDecoder === "undefined"'), 'The page looks secure but has no WebCodecs.');
+    $this->choose('files[field_image_0]', [$this->fixture(TestImages::heicGrid(), 'IMG_0003.HEIC')]);
+    $this->assertJsCondition('document.querySelector(".client-side-media-status__alert p") !== null', 30000);
+    $text = $this->assertSession()->elementExists('css', '.client-side-media-status__alert')->getText();
+    $this->assertStringContainsString('IMG_0003.HEIC could not be converted. This browser could not read the HEIC photo. Try another browser, such as Safari, or upload a JPEG instead.', $text);
+    $this->assertSame([], $this->received());
+  }
+
+  /**
    * A browser without support uploads the original; the server does the work.
    */
   public function testFallbackWithoutSupport(): void {

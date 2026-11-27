@@ -24,7 +24,7 @@ final class SecureContextTest extends ClientSideMediaTestBase {
   /**
    * {@inheritdoc}
    */
-  protected function getMinkDriverArgs() {
+  protected function getMinkDriverArgs(): string|false {
     $args = json_decode((string) parent::getMinkDriverArgs(), TRUE);
     $parts = parse_url($this->baseUrl);
     $origin = ($parts['scheme'] ?? 'http') . '://' . ($parts['host'] ?? 'localhost') . (isset($parts['port']) ? ':' . $parts['port'] : '');

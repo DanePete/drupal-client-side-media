@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: prepares images chosen in upload fields before upload.
+ * Client-Side Media: prepares images chosen in upload fields before upload.
  *
  * A capturing listener on the document sees the file input's change event
  * before core's file.js does, holds it back while the images are processed,
@@ -338,7 +338,7 @@
           knownCapabilities = caps;
           if (!caps.supported && window.console) {
             window.console.info(
-              `Client-side media: ${caps.reason}; uploads are processed on the server.`,
+              `Client-Side Media: ${caps.reason}; uploads are processed on the server.`,
             );
           }
         });

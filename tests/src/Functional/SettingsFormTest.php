@@ -99,14 +99,37 @@ final class SettingsFormTest extends BrowserTestBase {
       'access administration pages',
     ]));
     $this->drupalGet('admin/reports/status');
-    $this->assertSession()->pageTextContains('Client-side media');
+    // Mink's text assertions ignore case; the name's capitals are the point.
+    $this->assertStringContainsString('Client-Side Media', $this->getSession()->getPage()->getText());
     $this->assertSession()->pageTextContains('up to 2560 × 2560 pixels');
-    // Tests run over HTTP, so the codec warning shows.
-    $this->assertSession()->pageTextContains('Browsers only offer the codecs used for HEIC conversion and AVIF output on HTTPS');
+    // Tests run over HTTP, so the codec warning shows. It says what really
+    // happens: AVIF falls back, and only Safari's own decoder converts HEIC.
+    $this->assertSession()->pageTextContains('Browsers offer their video codecs only on HTTPS, so on HTTP images set to AVIF are saved as WebP or JPEG instead, and HEIC photos are converted only by Safari, which reads HEIC itself; other browsers refuse them with a message.');
 
     $this->drupalGet('admin/help/client_side_media');
     $this->assertSession()->statusCodeEquals(200);
+    $help = $this->getSession()->getPage()->getText();
+    $this->assertStringContainsString('Client-Side Media prepares images in the browser', $help);
+    $this->assertStringContainsString('Client-Side Media settings', $help);
     $this->assertSession()->pageTextContains('the server removes the same metadata from JPEG, PNG and WebP files');
+    // The server cannot read HEIC, so the help must not promise a fallback.
+    $this->assertSession()->pageTextContains('The server cannot read HEIC, so there is no server fallback for it');
+  }
+
+  /**
+   * The module calls itself Client-Side Media wherever it names itself.
+   */
+  public function testName(): void {
+    $this->assertSame('Client-Side Media', $this->container->get('extension.list.module')->getName('client_side_media'));
+    $permissions = $this->container->get('user.permissions')->getPermissions();
+    $this->assertSame('Administer Client-Side Media', (string) $permissions['administer client side media']['title']);
+
+    $this->drupalLogin($this->drupalCreateUser(['administer client side media', 'access administration pages']));
+    // The named link selector matches case-sensitively.
+    $this->drupalGet('admin/config/media');
+    $this->assertSession()->linkExists('Client-Side Media');
+    $this->drupalGet('admin/config/media/client-side-media');
+    $this->assertSession()->titleEquals('Client-Side Media | Drupal');
   }
 
 }

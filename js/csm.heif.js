@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: HEIF and AVIF container reading, and HEIC decoding.
+ * Client-Side Media: HEIF and AVIF container reading, and HEIC decoding.
  *
  * HEIC photos hold HEVC-compressed tiles inside an ISO base media file
  * (ISO/IEC 23008-12). Browsers cannot show them in an <img>, but most have an
@@ -1370,7 +1370,7 @@
       );
     }
     return Drupal.t(
-      'This browser could not read the HEIC photo. Try Safari, or upload a JPEG instead.',
+      'This browser could not read the HEIC photo. Try another browser, such as Safari, or upload a JPEG instead.',
     );
   }
 

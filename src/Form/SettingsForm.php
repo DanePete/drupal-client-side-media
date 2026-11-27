@@ -9,6 +9,7 @@ use Drupal\client_side_media\SettingsResolver;
 use Drupal\Component\Utility\NestedArray;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\TypedConfigManagerInterface;
+use Drupal\Core\DependencyInjection\AutowireTrait;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Form\ConfigFormBase;
 use Drupal\Core\Form\FormStateInterface;
@@ -19,6 +20,10 @@ use Drupal\field\FieldConfigInterface;
  * The site-wide defaults, an overview of every field, and a browser check.
  */
 final class SettingsForm extends ConfigFormBase {
+
+  // FormBase uses this trait from 11.4 on; 11.3's ConfigFormBase::create()
+  // passes only two services, so 11.3 needs the trait here.
+  use AutowireTrait;
 
   /**
    * Creates the form.

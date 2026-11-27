@@ -1,6 +1,6 @@
 client_side_media.settings:
   type: config_object
-  label: 'Client-side media settings'
+  label: 'Client-Side Media settings'
   constraints:
     FullyValidatable: ~
   mapping:
@@ -65,7 +65,7 @@ client_side_media.processing:
 
 field.field.*.*.*.third_party.client_side_media:
   type: mapping
-  label: 'Client-side media settings for this field'
+  label: 'Client-Side Media settings for this field'
   mapping:
     mode:
       type: string

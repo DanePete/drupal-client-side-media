@@ -61,7 +61,7 @@ final class FieldSettingsElement {
       '#title' => new TranslatableMarkup('Save images as'),
       '#options' => OutputFormat::options(),
       '#default_value' => $values['format'],
-      '#description' => new TranslatableMarkup('Images are only re-encoded when they are resized, rotated or converted. A browser that cannot write the chosen format falls back to WebP or JPEG, and a format the field does not accept is never used. AVIF and HEIC need a site served over HTTPS.'),
+      '#description' => new TranslatableMarkup('Images are only re-encoded when they are resized, rotated or converted. A browser that cannot write the chosen format falls back to WebP or JPEG, and a format the field does not accept is never used. AVIF output, and HEIC conversion outside Safari, need a site served over HTTPS.'),
     ];
     $elements['quality'] = [
       '#type' => 'number',
@@ -82,7 +82,7 @@ final class FieldSettingsElement {
       '#type' => 'checkbox',
       '#title' => new TranslatableMarkup('Convert HEIC and HEIF photos'),
       '#default_value' => $values['convert_heic'],
-      '#description' => new TranslatableMarkup('iPhones save photos as HEIC, which the server cannot read. The browser converts them to the format above (JPEG when keeping the original format), using the operating system’s own decoder.'),
+      '#description' => new TranslatableMarkup('iPhones save photos as HEIC, which the server cannot read. The browser converts them to the format above (JPEG when keeping the original format), with Safari’s own decoder or, over HTTPS, the operating system’s HEVC decoder. A browser that can do neither refuses the photo with a message, since there is no server fallback for HEIC.'),
     ];
     return $elements;
   }

@@ -1,6 +1,6 @@
 /**
  * @file
- * Client-side media: reports what the current browser can do.
+ * Client-Side Media: reports what the current browser can do.
  */
 
 ((Drupal, once) => {

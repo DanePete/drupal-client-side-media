@@ -1,35 +1,7 @@
-# Client-side media
+# Client-Side Media
 
-Client-side media prepares images in the editor's browser before they are
-uploaded. It scales them down to a maximum size, turns iPhone HEIC photos
-into JPEG, WebP or AVIF, rotates sideways photos upright, and removes GPS
-coordinates and other camera data. Uploads are smaller and faster, and the
-server does not have to decode photos the browser has already prepared.
-
-The browser's work is an optimization, not a requirement. When a browser
-cannot do the work, has scripts turned off, or a request skips the browser
-altogether (a JSON:API, REST or CKEditor upload from a script or a
-decoupled front end), the original is uploaded and the server applies the
-same rules within a memory budget:
-
-- It removes metadata from JPEG, PNG and WebP by walking the file's
-  structure, without decoding the picture.
-- It turns photos upright and scales them down only when the pixel count,
-  read from the file's header, fits the budget: 40 megapixels by default,
-  and never more than what is left of PHP's memory limit. A larger image is
-  kept at its size with its orientation tag, and the editor is told.
-- Animated images are never decoded, so they are never flattened.
-
-Every upload is still validated by the server exactly as before: this
-module never relaxes a check and never adds a violation. HEIC, AVIF and GIF
-metadata is removed only when the browser converts or re-encodes the file;
-see Known limitations.
-
-It works with core's file and image widgets, every contrib widget built on
-them (crop and focal point widgets, for example), Media Library uploads,
-and images dropped or pasted into CKEditor 5. It uses only the browser's own
-APIs: no library to download, no WebAssembly, and no cross-origin isolation
-headers.
+Resizes, cleans and converts images in the editor's browser before they are
+uploaded, with a server fallback for JPEG, PNG and WebP.
 
 - Project page: https://www.drupal.org/project/client_side_media
 - Issues: https://www.drupal.org/project/issues/client_side_media
@@ -37,6 +9,7 @@ headers.
 
 ## Table of contents
 
+- Introduction
 - Requirements
 - Installation
 - Configuration
@@ -52,14 +25,58 @@ headers.
 - Maintainers
 
 
+## Introduction
+
+Client-Side Media prepares images in the editor's browser before they are
+uploaded. It scales them down to a maximum size, turns iPhone HEIC photos
+into JPEG, WebP or AVIF where the browser can decode them, rotates sideways
+photos upright, and removes GPS coordinates and other camera data. Uploads
+are smaller and faster, and the server does not have to decode photos the
+browser has already prepared.
+
+For JPEG, PNG and WebP, the browser's work is an optimization, not a
+requirement. When a browser cannot do the work, has scripts turned off, or
+a request skips the browser altogether (a JSON:API, REST or CKEditor upload
+from a script or a decoupled front end), the original is uploaded and the
+server applies the same rules within a memory budget:
+
+- It removes metadata from JPEG, PNG and WebP by walking the file's
+  structure, without decoding the picture.
+- It turns photos upright and scales them down only when the pixel count,
+  read from the file's header, fits the budget: 40 megapixels by default,
+  and never more than what is left of PHP's memory limit. A larger image is
+  kept at its size with its orientation tag, and the editor is told.
+- Animated images are never decoded, so they are never flattened.
+
+HEIC is the exception: there is **no server fallback for HEIC**, because
+PHP's GD cannot read it. A HEIC photo is converted only by a browser that
+can decode it (Safari with its own decoder; Chrome or Edge over HTTPS where
+the operating system provides an HEVC decoder). Other browsers refuse it
+with a message that says what to do instead, such as uploading a JPEG; a
+file field that accepts HEIC gets the photo unconverted. HEIC conversion was
+not verified in Safari, or in Chrome or Edge with an HEVC decoder, for this
+release; see Known limitations.
+
+Every upload is still validated by the server exactly as before: this
+module never relaxes a check and never adds a violation. HEIC, AVIF and GIF
+metadata is removed only when the browser converts or re-encodes the file.
+
+It works with core's file and image widgets, every contrib widget built on
+them (crop and focal point widgets, for example), Media Library uploads,
+and images dropped or pasted into CKEditor 5. It uses only the browser's own
+APIs: no library to download, no WebAssembly, and no cross-origin isolation
+headers.
+
+
 ## Requirements
 
 - Drupal 11.3 or later, or Drupal 12.
 - PHP 8.3 or later, with GD (core's default image toolkit).
 - Core's File and Image modules. Media Library is supported when installed.
-- HTTPS for HEIC conversion and AVIF output. Browsers only offer the video
-  codecs these use on secure origins. Resizing, rotation and metadata
-  removal work over plain HTTP too.
+- HTTPS for AVIF output, and for HEIC conversion in browsers other than
+  Safari. Both use WebCodecs, which browsers offer only on secure origins.
+  Safari reads HEIC with its own decoder, which works over plain HTTP too.
+  Resizing, rotation and metadata removal work over plain HTTP everywhere.
 
 
 ## Installation
@@ -81,9 +98,9 @@ defaults below. File fields are left alone until you set one up.
 
 ### Site defaults
 
-Configuration » Media » Client-side media
+Configuration » Media » Client-Side Media
 (`/admin/config/media/client-side-media`, permission *Administer
-client-side media*):
+Client-Side Media*):
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -92,7 +109,7 @@ client-side media*):
 | Save images as | Keep the original format | Or JPEG, WebP or AVIF. HEIC always becomes JPEG when keeping the original format. |
 | Quality | 82 | For JPEG, WebP and AVIF. The same default as WordPress. |
 | Remove location and other metadata | On | Removes GPS, EXIF, XMP, IPTC, comments, embedded thumbnails and extra images, and turns sideways photos upright. |
-| Convert HEIC and HEIF photos | On | Converts in the browser, using the operating system's decoder. |
+| Convert HEIC and HEIF photos | On | Converts in the browser, with Safari's own decoder or, over HTTPS, the operating system's HEVC decoder. The server cannot convert HEIC, so a browser that cannot decode it refuses the photo with a message. |
 | Process images uploaded through CKEditor 5 | On | Images dropped or pasted into a CKEditor 5 text editor get the defaults, within the editor's own maximum dimensions. |
 | Largest image the server turns upright or resizes (under *Server*) | 40 megapixels | For uploads the browser did not process. Larger images, and any that would not fit in what is left of PHP's `memory_limit`, are kept at their size and orientation; their metadata is still removed. 0 turns server decoding off. |
 
@@ -149,7 +166,8 @@ processed one. The summary is announced through the live region.
 
 If a photo cannot be converted, such as a HEIC in a browser with no HEIC
 decoder, an alert says why and what to do instead. The file is removed from
-the selection rather than being sent to a server that would refuse it.
+the selection rather than being sent to a server that would refuse it: the
+server cannot read HEIC, so there is nothing for it to fall back to.
 
 If a file is damaged so that its metadata cannot be found reliably, the
 browser re-encodes it, which writes no metadata at all. When that fails
@@ -182,9 +200,9 @@ server produce byte-identical results for this, which the tests check.
 | JPEG, PNG or WebP cut short after the header (a missing end marker, a lost tail) | Cleaned up to the damage, the rest kept as it is | The same, byte for byte |
 | JPEG, PNG or WebP whose header cannot be walked | Re-encoded, which writes no metadata | Re-encoded within the budget. Otherwise stored as uploaded, with a warning to the editor, a log entry and a count on the status report |
 | A field that keeps metadata, resized | Re-encoded; JPEG to JPEG keeps EXIF, XMP and IPTC with the orientation reset | The same for JPEG; PNG and WebP lose it, as with core's resize |
-| HEIC or HEIF | Decoded with the platform decoder, saved as JPEG, WebP or AVIF | Image fields refuse it (GD cannot read HEIC). A file field that accepts HEIC stores it with its metadata |
+| HEIC or HEIF | Decoded where the browser can (Safari's own decoder; Chrome or Edge over HTTPS with the system's HEVC decoder) and saved as JPEG, WebP or AVIF. Elsewhere refused with a message, unless the field accepts HEIC, which then gets the original | No fallback: GD cannot read HEIC, so image fields refuse it. A file field that accepts HEIC stores it as uploaded, with its metadata |
 | AVIF with metadata | Re-encoded as AVIF where the browser can write AVIF | Stored with its metadata |
-| PNG with transparency, field set to JPEG | Kept as PNG, or WebP, so transparency survives | Unchanged |
+| An image with transparency, re-encoded to a format without it (JPEG or AVIF) | Saved in a format with transparency that the field accepts and the browser can write: WebP when AVIF was chosen, otherwise the source's own format, then WebP, then PNG. Drawn over white, never black, only when no such format can be used | Never converted to another format, so never flattened |
 | Animated GIF, PNG or WebP | Never decoded. PNG and WebP lose their metadata without re-encoding | Never decoded or resized, so never flattened or refused. PNG and WebP lose their metadata without re-encoding |
 | Static GIF larger than the maximum | Saved as PNG if the field accepts PNG | Scaled down within the budget |
 | Over the server budget (40 megapixels, or what `memory_limit` allows) | Processed as usual, up to the browser's own limit | Not decoded: metadata removed without decoding, orientation kept as a tag, the editor warned |
@@ -198,15 +216,17 @@ fitted is not re-encoded a second time.
 
 ## Browser support
 
-Measured in Chromium 156 (Linux) and documented for the others. Every
-missing capability falls back to the server path above.
+Measured in Chromium 156 on Linux (the test suite) and Chrome for Testing
+159 on macOS (by hand); the rest is from the browsers' documentation and
+was not verified for this release. Every missing capability falls back to
+the server path above, except HEIC conversion, which has no server path.
 
 | Capability | Chrome and Edge | Firefox | Safari |
 |---|---|---|---|
 | Resize, rotate, remove metadata | Yes | Yes | Yes (15 and later) |
 | Write WebP | Yes | Yes (96 and later) | No: writes JPEG instead |
-| Write AVIF (HTTPS) | Yes, through WebCodecs' AV1 encoder (desktop) | Used when its WebCodecs (130 and later) offers AV1 encoding; not verified | No: writes JPEG instead |
-| Convert HEIC (HTTPS) | macOS (measured); Windows with HEVC decoding, not verified here; not Linux (measured) | No | Expected from 17, which WebKit documents for images; not verified here |
+| Write AVIF (HTTPS) | Yes, through WebCodecs' AV1 encoder (desktop) | Used when its WebCodecs (130 and later) offers AV1 encoding; not verified | No: writes JPEG instead, as it cannot write WebP either |
+| Convert HEIC | Over HTTPS, where the operating system provides an HEVC decoder: macOS, and Windows with Microsoft's HEVC Video Extensions; not verified for this release. Not on Linux, and not in Chrome for Testing, which has no HEVC decoder (both measured: the photo is refused with a message) | No: refused with a message | With its own decoder, over HTTP too; expected from 17, which WebKit documents for images; not verified for this release |
 
 The module checks each capability at run time rather than reading the
 browser's name, so a browser that gains one starts using it with no update.
@@ -214,9 +234,13 @@ browser's name, so a browser that gains one starts using it with no update.
 
 ## Compatibility
 
-- **Databases:** none of its own. The module stores nothing but configuration
-  and uses only the entity and config APIs. Tested on SQLite and MariaDB;
-  drupal.org CI also runs it on PostgreSQL.
+- **Databases:** no tables of its own. The module stores its configuration
+  and one State entry, `client_side_media.unremoved`: how many uploads were
+  stored with metadata that could not be removed, and when the last was, for
+  the status report. Uninstalling deletes it. It uses only the entity,
+  config and State APIs. The test suite was run on Drupal 11.4 with SQLite
+  and MariaDB, and on Drupal 12.0.0-beta2 with SQLite; the project's CI file
+  adds PostgreSQL and SQLite jobs to drupal.org's default database job.
 - **Hosts:** no paths, environment variables, CDN or external service. GD is
   enough. ImageMagick is not needed. Formats the server's image toolkit cannot
   read are never offered to image fields, and the status report says so.
@@ -241,6 +265,17 @@ browser's name, so a browser that gains one starts using it with no update.
 
 ## Known limitations
 
+- **No server fallback for HEIC.** PHP's GD cannot read HEIC, so a HEIC
+  photo is converted only by a browser that can decode it: Safari, with its
+  own decoder, and Chrome or Edge over HTTPS where the operating system
+  provides an HEVC decoder. Any other browser (Firefox, Chrome on Linux, a
+  Chrome build without an HEVC decoder) refuses the photo with a message that
+  says what to do instead, such as using another browser or uploading a
+  JPEG. A file field that accepts HEIC stores it unconverted.
+- **HEIC conversion was not verified for this release** in Safari, or in
+  Chrome or Edge with an HEVC decoder. The browsers tested (Chromium on
+  Linux, Chrome for Testing on macOS) have no HEVC decoder, so the tests
+  cover reading the container and the refusal, not a real decode.
 - **HEIC, AVIF and GIF metadata is not removed on the server.** The server
   cleans JPEG, PNG and WebP. A HEIC stored on a file field that accepts it,
   an AVIF sent through an API, or a GIF with a comment keeps its metadata.
@@ -522,16 +557,21 @@ overall deadline, falling back to the original.
 **Nothing seems to happen in the browser.** Open the settings page: the
 *This browser* panel lists what the current browser can do. A browser
 without support logs one line to the console
-(`Client-side media: ...; uploads are processed on the server.`) and
+(`Client-Side Media: ...; uploads are processed on the server.`) and
 uploads normally.
 
-**HEIC photos are refused.** Over HTTP, browsers hide the codecs HEIC
-conversion needs. Serve the site over HTTPS. On HTTPS, the message names the
-browser's limitation: Linux and Firefox have no HEIC decoder, and Windows
-needs Microsoft's HEVC Video Extensions.
+**HEIC photos are refused.** The browser could not decode the photo, and
+the server cannot read HEIC, so there is no fallback. Safari reads HEIC with
+its own decoder, over HTTP too. Chrome and Edge need HTTPS (over HTTP,
+browsers hide the codecs this uses) and an HEVC decoder from the operating
+system: macOS has one, Windows needs Microsoft's HEVC Video Extensions, and
+Linux has none. Firefox cannot read HEIC. The message names the limitation
+it found; otherwise use another browser, or upload a JPEG.
 
-**AVIF is chosen but files arrive as WebP.** The browser has no AV1 encoder
-(Safari), or the site is on HTTP. The status report warns about the second.
+**AVIF is chosen but files arrive as WebP or JPEG.** The browser cannot
+write AVIF: it has no AV1 encoder (Safari), or the site is on HTTP. The next
+format the field accepts is used instead: WebP, or JPEG where the browser
+cannot write WebP either, as in Safari. The status report warns about HTTP.
 Image fields also need a toolkit that reads AVIF: GD built with AVIF
 support.
 
@@ -587,5 +627,3 @@ their metadata without re-encoding.
 ## Maintainers
 
 - Dane Petersen - [deadnorth](https://www.drupal.org/u/deadnorth)
-
-Developed with AI assistance.

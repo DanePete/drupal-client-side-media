@@ -1,5 +1,5 @@
 client_side_media.settings:
-  title: 'Client-side media'
+  title: 'Client-Side Media'
   description: 'Resize, convert and clean images in the browser before they are uploaded.'
   route_name: client_side_media.settings
   parent: system.admin_config_media

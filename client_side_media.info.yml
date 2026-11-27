@@ -1,6 +1,6 @@
-name: Client-side media
+name: 'Client-Side Media'
 type: module
-description: 'Resizes, converts (HEIC, AVIF, WebP) and strips location data from images in the browser before upload, with server-side fallback.'
+description: 'Resizes, cleans and converts images in the browser before upload, with a server fallback for JPEG, PNG and WebP. HEIC is converted only by browsers that can decode it.'
 package: Media
 core_version_requirement: ^11.3 || ^12
 configure: client_side_media.settings

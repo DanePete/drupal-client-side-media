@@ -27,7 +27,7 @@ use Drupal\media\MediaTypeInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
- * Hook implementations for Client-side media.
+ * Hook implementations for Client-Side Media.
  */
 final class ClientSideMediaHooks {
 
@@ -252,13 +252,13 @@ final class ClientSideMediaHooks {
     }
     $settings_url = Url::fromRoute('client_side_media.settings')->toString();
     $output = '<h2>' . $this->t('About') . '</h2>';
-    $output .= '<p>' . $this->t('Client-side media prepares images in the browser before they are uploaded: it scales them down to a maximum size, turns iPhone HEIC photos into JPEG, WebP or AVIF, rotates sideways photos upright and removes location and camera data. Uploads are smaller and faster, and the server rarely has to decode a large photo itself.') . '</p>';
-    $output .= '<p>' . $this->t('When a browser cannot do the work, with scripts turned off, or for uploads through JSON:API, REST or CKEditor 5 sent without a browser, the original is uploaded and the server removes the same metadata from JPEG, PNG and WebP files. It also turns and resizes images, but only those small enough for its memory budget. Every upload is still checked by the server exactly as before.') . '</p>';
+    $output .= '<p>' . $this->t('Client-Side Media prepares images in the browser before they are uploaded: it scales them down to a maximum size, turns iPhone HEIC photos into JPEG, WebP or AVIF where the browser can decode them, rotates sideways photos upright and removes location and camera data. Uploads are smaller and faster, and the server rarely has to decode a large photo itself.') . '</p>';
+    $output .= '<p>' . $this->t('When a browser cannot do the work, with scripts turned off, or for uploads through JSON:API, REST or CKEditor 5 sent without a browser, the original is uploaded and the server removes the same metadata from JPEG, PNG and WebP files. It also turns and resizes images, but only those small enough for its memory budget. The server cannot read HEIC, so there is no server fallback for it: a browser that cannot convert a HEIC photo refuses it with a message. Every upload is still checked by the server exactly as before.') . '</p>';
     $output .= '<h2>' . $this->t('Uses') . '</h2>';
     $output .= '<dl>';
-    $output .= '<dt>' . $this->t('Setting the defaults') . '</dt><dd>' . $this->t('The <a href=":url">Client-side media settings</a> apply to every image field, to Media Library uploads into image media types and to images uploaded through CKEditor 5. The page also shows what your current browser can do.', [':url' => $settings_url]) . '</dd>';
+    $output .= '<dt>' . $this->t('Setting the defaults') . '</dt><dd>' . $this->t('The <a href=":url">Client-Side Media settings</a> apply to every image field, to Media Library uploads into image media types and to images uploaded through CKEditor 5. The page also shows what your current browser can do.', [':url' => $settings_url]) . '</dd>';
     $output .= '<dt>' . $this->t('Changing one field') . '</dt><dd>' . $this->t('Each image and file field’s settings form has a <em>Client-side image processing</em> section, where the field can use its own settings or opt out. File fields are only processed when set up there.') . '</dd>';
-    $output .= '<dt>' . $this->t('Browser support') . '</dt><dd>' . $this->t('Resizing, rotation and metadata removal work in all current browsers. WebP output depends on the browser (Safari writes JPEG instead). AVIF output and HEIC conversion use the browser’s video codecs, need HTTPS, and depend on the operating system: HEIC converts where the system has an HEVC decoder, such as Chrome and Edge on macOS, and is expected to in Safari and on Windows with HEVC support. The settings page shows what the current browser can do.') . '</dd>';
+    $output .= '<dt>' . $this->t('Browser support') . '</dt><dd>' . $this->t('Resizing, rotation and metadata removal work in all current browsers. WebP output depends on the browser (Safari writes JPEG instead). AVIF output uses the browser’s video codecs, so it needs HTTPS and an AV1 encoder; where it cannot be written, the next format the field accepts is used. HEIC is converted by Safari with its own decoder, and by other browsers only over HTTPS where the operating system provides an HEVC decoder, such as macOS, or Windows with HEVC support. The settings page shows what the current browser can do.') . '</dd>';
     $output .= '</dl>';
     return $output;
   }
@@ -281,7 +281,7 @@ final class ClientSideMediaHooks {
     }
     $request = $this->requestStack->getCurrentRequest();
     if ($request !== NULL && !$request->isSecure() && ($format === OutputFormat::Avif || $defaults['convert_heic'])) {
-      $issues[] = $this->t('This site was reached over HTTP. Browsers only offer the codecs used for HEIC conversion and AVIF output on HTTPS, so on HTTP those photos are uploaded unchanged. Resizing and metadata removal still work.');
+      $issues[] = $this->t('This site was reached over HTTP. Browsers offer their video codecs only on HTTPS, so on HTTP images set to AVIF are saved as WebP or JPEG instead, and HEIC photos are converted only by Safari, which reads HEIC itself; other browsers refuse them with a message. Resizing and metadata removal still work.');
     }
     $unremoved = $this->state->get(ClientSideMediaGuardConstraintValidator::UNREMOVED_STATE);
     if (is_array($unremoved) && !empty($unremoved['count'])) {
@@ -293,7 +293,7 @@ final class ClientSideMediaHooks {
     }
 
     $requirement = [
-      'title' => $this->t('Client-side media'),
+      'title' => $this->t('Client-Side Media'),
       'value' => $this->settingsResolver->imageFieldsEnabled() ? $this->defaultsSummary() : $this->t('Image fields are not processed unless set up per field'),
       'severity' => RequirementSeverity::OK,
     ];

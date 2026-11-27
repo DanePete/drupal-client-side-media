@@ -2,7 +2,7 @@
 
 /**
  * @file
- * Install, update and uninstall functions for Client-side media.
+ * Install, update and uninstall functions for Client-Side Media.
  */
 
 declare(strict_types=1);
