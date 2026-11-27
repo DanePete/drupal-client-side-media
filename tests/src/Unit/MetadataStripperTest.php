@@ -322,54 +322,35 @@ final class MetadataStripperTest extends UnitTestCase {
   }
 
   /**
-   * The value and name forms re-check 3 found getting past the safety net.
+   * The value and name forms the reviews found getting past the safety net.
    *
-   * XMP's own GPSCoordinate form under a name with no GPS in it, a decimal
-   * pair with three decimals (about 100 m), and a location element with no
-   * prefix: each is removed, or its packet dropped. Free text that gives a
-   * place in words is not structured location data and stays; only full
-   * removal guarantees to drop it, as the README says.
+   * From TestImages::xmpLocationForms(), which the browser test checks too.
+   * XMP's own GPSCoordinate form under a name with no GPS in it, decimal
+   * pairs with three decimals or as floats print them, separated by a comma,
+   * a semicolon or (GeoRSS) a space, and location elements with no prefix or
+   * a non-ASCII one: each is removed, or its packet dropped, in a JPEG, a PNG
+   * and a WebP. Version numbers, dates, document IDs, brush dabs, a crop, a
+   * place name and free text are not locations and keep their packet; free
+   * text that gives a place is out of scope, as the README says.
    */
   public function testLocationOnlyGapForms(): void {
-    $packet = static fn(string $attributes, string $elements = ''): string => '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-      . '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:acme="http://example.test/acme/"' . $attributes . '>'
-      . $elements . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Acme Studio</rdf:li></rdf:Alt></dc:rights>'
-      . '</rdf:Description></rdf:RDF></x:xmpmeta>';
-    $jpeg = static fn(string $xmp): string => TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::segment(0xE1, "http://ns.adobe.com/xap/1.0/\x00" . $xmp)]);
-    $cases = [
-      'degrees and decimal minutes' => [$packet(' acme:Where="45,31.3860N 122,40.5900W"'), '45,31'],
-      'degrees, minutes and seconds' => [$packet(' acme:Where="45,31,23N"'), '45,31'],
-      'a pair with three decimals' => [$packet(' acme:Spot="45.523,-122.677"'), '45.523'],
-      'a spaced pair' => [$packet(' acme:Spot="45.523 ; -122.677"'), '45.523'],
-      'an element with no prefix' => [
-        $packet('', '<GPSLatitude xmlns="http://ns.adobe.com/exif/1.0/">45,31.3860N</GPSLatitude>'),
-        '45,31',
-      ],
-      'another element with no prefix' => [
-        $packet('', '<Latitude xmlns="http://example.test/geo/">north</Latitude>'),
-        'north',
-      ],
-    ];
-    foreach ($cases as $label => [$xmp, $coordinate]) {
-      $this->assertTrue($this->stripper->inspect($jpeg($xmp))->hasLocation(), "$label: seen");
-      $clean = (string) $this->stripper->strip($jpeg($xmp), 1, TRUE);
-      $this->assertStringNotContainsString($coordinate, $clean, $label);
-      $this->assertFalse($this->stripper->inspect($clean)->hasLocation(), "$label: none left");
+    foreach (TestImages::xmpLocationForms() as $label => [$xmp, $located, $needle]) {
+      foreach (TestImages::withXmp($xmp) as $format => $file) {
+        $this->assertSame($located, $this->stripper->inspect($file)->hasLocation(), "$label $format: seen");
+        $clean = (string) $this->stripper->strip($file, 1, TRUE);
+        $this->assertFalse($this->stripper->inspect($clean)->hasLocation(), "$label $format: none left");
+        if ($located) {
+          $this->assertStringNotContainsString($needle, $clean, "$label $format");
+        }
+        else {
+          $this->assertSame($file, $clean, "$label $format: kept as it was");
+        }
+      }
     }
     // A named element is edited out in place, so the rest of the packet stays.
-    $clean = (string) $this->stripper->strip($jpeg($cases['an element with no prefix'][0]), 1, TRUE);
-    $this->assertStringContainsString('Acme Studio', $clean);
-
-    // Not location: version numbers, a two-decimal pair, a crop, a namespace
-    // that has gps in its name, the word in a caption, and free text.
-    $kept = [
-      $packet(' xmp:CreatorTool="Acme Cam 1.2.3" acme:Tool="Acme 12.004, build 3.100" acme:Crop="0.25,0.75"'),
-      $packet(' xmlns:gps="http://example.test/gps/"'),
-      $packet('', '<dc:description>GPS was off; lat 45.52 lon -122.67</dc:description>'),
-    ];
-    foreach ($kept as $index => $xmp) {
-      $this->assertFalse($this->stripper->inspect($jpeg($xmp))->hasLocation(), "Kept $index");
-      $this->assertStringContainsString('Acme Studio', (string) $this->stripper->strip($jpeg($xmp), 1, TRUE), "Kept $index");
+    foreach (['an element with no prefix', 'a non-ASCII prefix'] as $label) {
+      $png = TestImages::withXmp(TestImages::xmpLocationForms()[$label][0])['png'];
+      $this->assertStringContainsString('Acme Studio', (string) $this->stripper->strip($png, 1, TRUE), $label);
     }
   }
 

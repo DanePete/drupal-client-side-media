@@ -80,19 +80,34 @@ final class MetadataStripper {
   public const XMP_MAX_NAMES = 1024;
 
   /**
-   * The bytes an XML name is made of, as XMP writes them.
+   * The ASCII bytes an XML name is made of, as XMP writes them.
+   *
+   * Any byte from 0x80 up counts too (see nameBytes()): a prefix such as
+   * "nsé" is still a prefix, and XMP readers resolve it by its namespace.
    */
   private const NAME_BYTES = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:';
 
   /**
+   * NAME_BYTES and every byte from 0x80 up, built once.
+   */
+  private static ?string $nameBytes = NULL;
+
+  /**
    * Coordinates in a value, whatever the property is called.
    *
-   * A decimal-degree pair with three or more decimals (about 100 m), or
-   * XMP's own GPSCoordinate form, DDD,MM.mmmmN or DDD,MM,SSN. Every
-   * quantifier is bounded and each branch can only start at the beginning of
-   * a number, so the match is linear however the bytes are arranged.
+   * Three forms:
+   * - a decimal-degree pair, each number with 3 to 20 decimals (100 m at
+   *   worst; floats print at most 17), separated by a comma or semicolon,
+   *   anywhere in a value;
+   * - the same pair separated by whitespace (GeoRSS's "45.5231 -122.6765"),
+   *   when it starts a value, so brush dabs ("d 0.395604 0.488372") and
+   *   prose do not count;
+   * - XMP's own GPSCoordinate form, DDD,MM.mmmmN or DDD,MM,SSN.
+   * Every quantifier is bounded, and each branch can only start at the
+   * beginning of a number or of a value, so the match is linear however the
+   * bytes are arranged.
    */
-  private const XMP_COORDINATES = '/(?:^|[^\d.])-?\d{1,3}\.\d{3,12}[ \t]{0,8}[,;][ \t]{0,8}-?\d{1,3}\.\d{3,12}(?!\d)|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,12}|,\d{1,2}(?:\.\d{1,12})?)[NSEW](?![a-z])/i';
+  private const XMP_COORDINATES = '/(?:^|[^\d.])[-+]?\d{1,3}\.\d{3,20}[ \t]{0,8}[,;][ \t]{0,8}[-+]?\d{1,3}\.\d{3}|[>"\'][ \t\r\n]{0,8}[-+]?\d{1,3}\.\d{3,20}[ \t\r\n]{1,8}[-+]?\d{1,3}\.\d{3}|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,20}|,\d{1,2}(?:\.\d{1,20})?)[NSEW](?![a-z])/i';
 
   /**
    * The largest XMP packet examined for a location.
@@ -1049,7 +1064,8 @@ final class MetadataStripper {
    * A property whose name, in any namespace and any case, contains GPS,
    * latitude, longitude (or DJI's misspelt longtitude) or altitude, is a bare
    * lat, lon, lng or long, or is IPTC's LocationCreated or LocationShown;
-   * with a prefix or without. Each keyword hit is widened to the XML name
+   * with a prefix or without, in any characters (a byte from 0x80 up is part
+   * of a name). Each keyword hit is widened to the XML name
    * around it, at most 128 characters each way, and counts only as an
    * element or attribute name, never in text or in a namespace declaration.
    * The search resumes after each name looked at, so the work is linear,
@@ -1073,10 +1089,10 @@ final class MetadataStripper {
       // A bare name's hit starts at the ':' or '<' before it.
       $at = $word[0] === ':' || $word[0] === '<' ? $index + 1 : $index;
       $floor = max($reached, $at - 128);
-      $start = $at - strspn(strrev(substr($xmp, $floor, $at - $floor)), self::NAME_BYTES);
+      $start = $at - strspn(strrev(substr($xmp, $floor, $at - $floor)), self::nameBytes());
       $end = $index + strlen($word);
-      $end += strspn($xmp, self::NAME_BYTES, $end, 128 - ($end - $at));
-      if (($start > 0 && $at - $start >= 128 && strspn($xmp, self::NAME_BYTES, $start - 1, 1)) || ($end < $len && $end - $at >= 128 && strspn($xmp, self::NAME_BYTES, $end, 1))) {
+      $end += strspn($xmp, self::nameBytes(), $end, 128 - ($end - $at));
+      if (($start > 0 && $at - $start >= 128 && strspn($xmp, self::nameBytes(), $start - 1, 1)) || ($end < $len && $end - $at >= 128 && strspn($xmp, self::nameBytes(), $end, 1))) {
         return NULL;
       }
       // Hits inside the name just looked at are not looked at again.
@@ -1099,6 +1115,13 @@ final class MetadataStripper {
     }
     // A pattern that fails to run counts like a name too long to read.
     return $found === FALSE ? NULL : $names;
+  }
+
+  /**
+   * Every byte that can be part of an XML name, for strspn().
+   */
+  private static function nameBytes(): string {
+    return self::$nameBytes ??= self::NAME_BYTES . implode('', array_map('chr', range(0x80, 0xFF)));
   }
 
   /**

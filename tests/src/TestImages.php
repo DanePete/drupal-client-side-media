@@ -569,11 +569,103 @@ final class TestImages {
   }
 
   /**
+   * An XMP packet with a rights statement, and whatever is passed in.
+   *
+   * @param string $attributes
+   *   Attributes for the rdf:Description, each with a leading space.
+   * @param string $elements
+   *   Property elements before the rights.
+   */
+  public static function xmpPacket(string $attributes, string $elements = ''): string {
+    return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+      . '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+      . ' xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"'
+      . ' xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:acme="http://example.test/acme/"' . $attributes . '>'
+      . $elements . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Acme Studio</rdf:li></rdf:Alt></dc:rights>'
+      . '</rdf:Description></rdf:RDF></x:xmpmeta>';
+  }
+
+  /**
+   * XMP packets that do and do not record a location, beyond the plain ones.
+   *
+   * The forms the reviews found getting past the location check, and the
+   * ordinary values that must not be mistaken for coordinates. The browser
+   * and the server must agree on every one.
+   *
+   * @return array<string, array{0: string, 1: bool, 2: string}>
+   *   By name: the packet, whether it records a location, and for one that
+   *   does, a piece of the location that must be gone after cleaning.
+   */
+  public static function xmpLocationForms(): array {
+    $packet = self::xmpPacket(...);
+    return [
+      // Re-check 3, forms 1 to 3.
+      'degrees and decimal minutes' => [$packet(' acme:Where="45,31.3860N 122,40.5900W"'), TRUE, '45,31'],
+      'degrees, minutes and seconds' => [$packet(' acme:Where="45,31,23N"'), TRUE, '45,31'],
+      'a pair with three decimals' => [$packet(' acme:Spot="45.523,-122.677"'), TRUE, '45.523'],
+      'a spaced pair' => [$packet(' acme:Spot="45.523 ; -122.677"'), TRUE, '45.523'],
+      'an element with no prefix' => [
+        $packet('', '<GPSLatitude xmlns="http://ns.adobe.com/exif/1.0/">45,31.3860N</GPSLatitude>'),
+        TRUE,
+        '45,31',
+      ],
+      'another element with no prefix' => [
+        $packet('', '<Latitude xmlns="http://example.test/geo/">north</Latitude>'),
+        TRUE,
+        'north',
+      ],
+      // Re-check 4, D1: a pair as a float prints it, a space-separated pair
+      // (GeoRSS), and the exif namespace bound to a non-ASCII prefix.
+      'a pair printed as floats' => [$packet(' acme:Spot="45.523100000000005,-122.67650000000001"'), TRUE, '45.5231'],
+      'a space-separated pair' => [$packet(' acme:Point="45.5231 -122.6765"'), TRUE, '45.5231'],
+      'a space-separated pair in an element' => [
+        $packet('', '<acme:point>' . "\n  45.5231\t-122.6765\n" . '</acme:point>'),
+        TRUE,
+        '45.5231',
+      ],
+      'a non-ASCII prefix' => [
+        $packet('', '<nsé:GPSLatitude xmlns:nsé="http://ns.adobe.com/exif/1.0/">45.5231N</nsé:GPSLatitude>'),
+        TRUE,
+        '45.5231',
+      ],
+      // Not locations.
+      'version numbers' => [
+        $packet(' xmp:CreatorTool="Acme Cam 1.2.345" acme:Tool="Acme 12.004, build 3.100" acme:Build="1.2.345 2.3.456"'),
+        FALSE,
+        '',
+      ],
+      'a two-decimal crop' => [$packet(' acme:Crop="0.25,0.75" acme:Scale="0.25 0.75"'), FALSE, ''],
+      'dates' => [
+        $packet(' xmp:CreateDate="2026-11-26T22:12:38.123-06:00" xmp:ModifyDate="2026-11-26T22:12:38.123456+01:00"'
+          . ' photoshop:DateCreated="2026-11-26" xmp:MetadataDate="2026-11-26 22:12:38.123"'),
+        FALSE,
+        '',
+      ],
+      'document IDs' => [
+        $packet(' xmpMM:DocumentID="xmp.did:5d9e1c3a-1b2c-4d5e-8f90-123456789abc"'
+          . ' xmpMM:InstanceID="xmp.iid:0a1b2c3d-4e5f-4061-9273-84a5b6c7d8e9"'
+          . ' xmpMM:OriginalDocumentID="adobe:docid:photoshop:12345678-1234-1234-1234-123456789012"'),
+        FALSE,
+        '',
+      ],
+      'brush dabs' => [
+        $packet('', '<crs:Dabs><rdf:Seq><rdf:li>d 0.395604 0.488372</rdf:li><rdf:li>d 0.401235 0.490112</rdf:li></rdf:Seq></crs:Dabs>'),
+        FALSE,
+        '',
+      ],
+      'a gps namespace prefix' => [$packet(' xmlns:gps="http://example.test/gps/"'), FALSE, ''],
+      'free text' => [$packet('', '<dc:description>GPS was off; lat 45.52 lon -122.67</dc:description>'), FALSE, ''],
+      'a place name' => [$packet(' photoshop:City="Northwind" photoshop:Country="Acme"'), FALSE, ''],
+    ];
+  }
+
+  /**
    * Runs of bytes built to make a backtracking pattern work hard.
    *
    * Each is 256 KB: word characters, digits, colons, dotted digits, a
-   * keyword repeated, bare names repeated, and a seeded mix of the
-   * characters XML names and coordinates are made of.
+   * keyword repeated, bare names repeated, one long decimal, near-miss
+   * space-separated pairs, and a seeded mix of the characters XML names and
+   * coordinates are made of.
    *
    * @return array<string, string>
    *   The runs, by name.
@@ -594,6 +686,10 @@ final class TestImages {
       'dotted digits' => $fill('1.1,'),
       'keyword run' => $fill('gpslatitude'),
       'bare names' => $fill(':lat<lon'),
+      // Re-check 4: one decimal with 256 KB of digits, and a near-miss of the
+      // space-separated pair at every quote (the second number is short).
+      'long decimal' => '1.' . str_repeat('7', $size - 2),
+      'space-separated decimals' => $fill('"1.2345 1.23 '),
       'mixed' => $mixed,
     ];
   }

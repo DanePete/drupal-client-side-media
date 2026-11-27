@@ -451,8 +451,9 @@ overall deadline, falling back to the original.
     - EXIF: the GPS directory is zeroed in place; the camera, date, creator
       and rights stay.
     - XMP: every property whose name speaks of GPS, latitude, longitude or
-      altitude, in any namespace and any case, with a prefix or without, is
-      blanked out: `exif:GPS*`, DJI's `drone-dji:GpsLatitude`, `GpsLongitude`
+      altitude, in any namespace and any case, with a prefix or without
+      (whatever characters the prefix is written in), is blanked out:
+      `exif:GPS*`, DJI's `drone-dji:GpsLatitude`, `GpsLongitude`
       (and the misspelt `GpsLongtitude`), `AbsoluteAltitude` and
       `RelativeAltitude`, `Camera:GPS*`, bare `geo:lat`/`geo:long`, a
       prefix-less `<GPSLatitude xmlns="…">`, and IPTC's `LocationCreated` and
@@ -462,11 +463,17 @@ overall deadline, falling back to the original.
       `Iptc4xmpCore:Location` and `CountryCode`. Remove them with a full
       `--strip` if they matter.
     - An XMP packet in which anything coordinate-shaped remains afterwards is
-      dropped whole: XMP's own GPS form (`45,31.3860N`, `45,31,23N`) or a
-      decimal-degree pair with three or more decimals (`45.523,-122.677`,
-      about 100 m), under whatever name. So are extended XMP segments, UTF-16
-      packets, compressed PNG XMP, packets over 1 MB and packets that name a
-      location word more than 1,024 times, which are not edited.
+      dropped whole, under whatever name: XMP's own GPS form (`45,31.3860N`,
+      `45,31,23N`), or a pair of decimal degrees with 3 to 20 decimals each
+      (`45.523,-122.677`, about 100 m, or
+      `45.523100000000005,-122.67650000000001` as software prints floats).
+      The pair may be separated by a comma or a semicolon anywhere in a
+      value, or by spaces when it starts the value, as GeoRSS writes it
+      (`45.5231 -122.6765`). Version numbers, dates,
+      document IDs and Lightroom brush dabs (`d 0.395604 0.488372`) are not
+      taken for coordinates. Extended XMP segments, UTF-16 packets, compressed
+      PNG XMP, packets over 1 MB and packets that name a location word more
+      than 1,024 times are not edited either: they are dropped.
     - **It targets structured location data, not prose.** A caption or
       description that gives a place in words or numbers (*"lat 45.52 lon
       -122.67"*) is free text and stays. Only a full `--strip`, which removes

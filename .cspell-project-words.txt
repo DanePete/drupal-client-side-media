@@ -41,6 +41,7 @@ libavif
 libde
 libheif
 libvips
+lightroom
 locationcreated
 locationshown
 longtitude

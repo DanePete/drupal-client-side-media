@@ -38,12 +38,15 @@
    * Keywords first, with a literal alternation, which is linear; each hit is
    * then examined in a bounded window (see xmpLocationNamed()). Coordinates
    * in a value are matched with bounded quantifiers that can only start at
-   * the beginning of a number. No pattern here can backtrack over a long run.
+   * the beginning of a number or of a value: a decimal pair (3 to 20
+   * decimals each) separated by a comma or semicolon anywhere, or by
+   * whitespace when it starts a value (GeoRSS); or XMP's GPSCoordinate form.
+   * No pattern here can backtrack over a long run.
    */
   const XMP_NAME_HITS =
     /latitude|longitude|longtitude|altitude|gps|locationcreated|locationshown|[:<](?:lat|lon|lng|long)(?![\w.-])/gi;
   const XMP_COORDINATES =
-    /(?:^|[^\d.])-?\d{1,3}\.\d{3,12}[ \t]{0,8}[,;][ \t]{0,8}-?\d{1,3}\.\d{3,12}(?!\d)|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,12}|,\d{1,2}(?:\.\d{1,12})?)[NSEW](?![a-z])/i;
+    /(?:^|[^\d.])[-+]?\d{1,3}\.\d{3,20}[ \t]{0,8}[,;][ \t]{0,8}[-+]?\d{1,3}\.\d{3}|[>"'][ \t\r\n]{0,8}[-+]?\d{1,3}\.\d{3,20}[ \t\r\n]{1,8}[-+]?\d{1,3}\.\d{3}|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,20}|,\d{1,2}(?:\.\d{1,20})?)[NSEW](?![a-z])/i;
 
   /**
    * The largest XMP packet examined; a larger one is assumed to hold a
@@ -211,10 +214,12 @@
    *   The character code.
    *
    * @return {boolean}
-   *   TRUE for letters, digits, '_', '-', '.' and ':'.
+   *   TRUE for letters, digits, '_', '-', '.', ':' and any byte from 0x80
+   *   up (a non-ASCII prefix is still a prefix).
    */
   function isNameCode(c) {
     return (
+      c >= 128 ||
       (c >= 48 && c <= 58) ||
       (c >= 65 && c <= 90) ||
       (c >= 97 && c <= 122) ||
@@ -230,11 +235,11 @@
    * A property whose name, in any namespace and any case, contains GPS,
    * latitude, longitude (or DJI's misspelt longtitude) or altitude, is a
    * bare lat, lon, lng or long, or is IPTC's LocationCreated or
-   * LocationShown; with a prefix or without. Each keyword hit is widened to
-   * the XML name around it, at most 128 characters each way, and counts only
-   * as an element or attribute name. A longer name counts too: no real one
-   * is that long. The search resumes after each name looked at, and stops
-   * with a location assumed after XMP_MAX_NAMES of them.
+   * LocationShown; with a prefix or without, in any characters. Each keyword
+   * hit is widened to the XML name around it, at most 128 characters each
+   * way, and counts only as an element or attribute name. A longer name
+   * counts too: no real one is that long. The search resumes after each name
+   * looked at, and stops with a location assumed after XMP_MAX_NAMES of them.
    *
    * @param {string} text
    *   The packet.

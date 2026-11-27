@@ -609,7 +609,9 @@ final class ProcessingTest extends ClientSideMediaTestBase {
    * TestImages::adversarialRuns(), in a JPEG, a PNG and a WebP, must now be
    * read and cleaned in under 50 ms each, and the browser must agree with the
    * server on whether it holds a location. A packet over the 1 MB scan limit
-   * is not read at all: it counts as a location.
+   * is not read at all: it counts as a location. Then every packet in
+   * TestImages::xmpLocationForms(), which the server's unit test checks the
+   * same way, must be decided as it expects.
    */
   public function testAdversarialXmp(): void {
     $this->drupalGet('node/add/article');
@@ -655,6 +657,28 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $this->assertTrue($figures['keyword run png']['located'], 'A name too long to be real counts as a location.');
     $this->assertFalse($figures['word characters png']['located']);
     $this->recordFigures('adversarial', $figures);
+
+    // The location forms the reviews found, and ordinary values that are not
+    // locations: the browser decides each as the server does.
+    $forms = [];
+    foreach (TestImages::xmpLocationForms() as $label => [$xmp, $located]) {
+      foreach (TestImages::withXmp($xmp) as $format => $file) {
+        $forms["$label $format"] = [base64_encode($file), $located];
+      }
+    }
+    $encoded = json_encode(array_map(static fn(array $form): string => $form[0], $forms));
+    $seen = $this->runInPage(<<<JS
+      (() => {
+        const out = {};
+        Object.entries($encoded).forEach(([name, b64]) => {
+          out[name] = csm.readInfo(bytes(b64)).found.includes(csm.Found.location);
+        });
+        return out;
+      })()
+      JS);
+    foreach ($forms as $name => [, $located]) {
+      $this->assertSame($located, $seen[$name], $name);
+    }
   }
 
   /**
