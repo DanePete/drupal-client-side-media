@@ -580,7 +580,9 @@ final class TestImages {
     return '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
       . '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
       . ' xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"'
-      . ' xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:acme="http://example.test/acme/"' . $attributes . '>'
+      . ' xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:MPRI="http://ns.microsoft.com/photo/1.2/t/RegionInfo#"'
+      . ' xmlns:MPReg="http://ns.microsoft.com/photo/1.2/t/Region#" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"'
+      . ' xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#" xmlns:acme="http://example.test/acme/"' . $attributes . '>'
       . $elements . '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Acme Studio</rdf:li></rdf:Alt></dc:rights>'
       . '</rdf:Description></rdf:RDF></x:xmpmeta>';
   }
@@ -656,6 +658,55 @@ final class TestImages {
       'a gps namespace prefix' => [$packet(' xmlns:gps="http://example.test/gps/"'), FALSE, ''],
       'free text' => [$packet('', '<dc:description>GPS was off; lat 45.52 lon -122.67</dc:description>'), FALSE, ''],
       'a place name' => [$packet(' photoshop:City="Northwind" photoshop:Country="Acme"'), FALSE, ''],
+      // Re-check 5, D2: whole values the value-start rule let through.
+      'a pair after ten spaces' => [$packet(' acme:Point="          45.5231 -122.6765"'), TRUE, '45.5231'],
+      'a pretty-printed list item' => [
+        $packet('', "<acme:Points><rdf:Seq>\n            <rdf:li>\n            45.5231 -122.6765\n            </rdf:li>\n          </rdf:Seq></acme:Points>"),
+        TRUE,
+        '45.5231',
+      ],
+      'WKT' => [$packet(' acme:Geometry="POINT(-122.6765 45.5231)"'), TRUE, '45.5231'],
+      'WKT with a height' => [
+        $packet('', '<acme:Geometry>POINT Z (-122.6765 45.5231 52.25)</acme:Geometry>'),
+        TRUE,
+        '45.5231',
+      ],
+      'a comma then a newline' => [$packet('', "<acme:Spot>45.5231,\n-122.6765</acme:Spot>"), TRUE, '45.5231'],
+      'a newline written as a character reference' => [
+        $packet(' acme:Spot="45.5231,&#xA;-122.6765"'),
+        TRUE,
+        '45.5231',
+      ],
+      'a no-break space' => [$packet(' acme:Spot="45.5231' . "\u{00A0}" . '-122.6765"'), TRUE, '45.5231'],
+      'a bracketed pair' => [
+        $packet(' acme:Spot="[45.5231, -122.6765]" acme:Other="(45.5231; -122.6765)"'),
+        TRUE,
+        '45.5231',
+      ],
+      'a pair in CDATA' => [$packet('', '<acme:Spot><![CDATA[ 45.5231 -122.6765 ]]></acme:Spot>'), TRUE, '45.5231'],
+      // Re-check 5, D3: values of four or more numbers, and face regions.
+      'a Windows face rectangle' => [
+        $packet('', '<MPRI:Regions><rdf:Bag><rdf:li MPReg:Rectangle="0.484375, 0.324074, 0.093750, 0.166667"'
+          . ' MPReg:PersonDisplayName="Acme Person"/></rdf:Bag></MPRI:Regions>'),
+        FALSE,
+        '',
+      ],
+      'Camera Raw number lists' => [
+        $packet(' crs:LumRange="0.000000 0.000000 1.000000 1.000000"'
+          . ' crs:PointColors="-1.000000, -1.000000, -1.000000, -1.000000, -1.000000, -1.000000"'),
+        FALSE,
+        '',
+      ],
+      'an MWG face region' => [
+        $packet('', '<mwg-rs:Regions><rdf:Bag><rdf:li><mwg-rs:Area stArea:x="0.484375" stArea:y="0.324074"'
+          . ' stArea:w="0.093750" stArea:h="0.166667" stArea:unit="normalized"/></rdf:li></rdf:Bag></mwg-rs:Regions>'),
+        FALSE,
+        '',
+      ],
+      'an implausible pair' => [$packet(' acme:Size="123.456 -95.123" acme:Range="200.000, 300.000"'), FALSE, ''],
+      // Out of scope since re-check 5: a pair inside longer text is prose,
+      // not a coordinate value. Only full removal guarantees to drop it.
+      'a pair inside longer text' => [$packet(' acme:Note="seen at 45.523,-122.677 today"'), FALSE, ''],
     ];
   }
 
@@ -664,7 +715,8 @@ final class TestImages {
    *
    * Each is 256 KB: word characters, digits, colons, dotted digits, a
    * keyword repeated, bare names repeated, one long decimal, near-miss
-   * space-separated pairs, and a seeded mix of the characters XML names and
+   * space-separated pairs, one value padded to its full length, near-miss
+   * whole values, and a seeded mix of the characters XML names and
    * coordinates are made of.
    *
    * @return array<string, string>
@@ -690,6 +742,11 @@ final class TestImages {
       // space-separated pair at every quote (the second number is short).
       'long decimal' => '1.' . str_repeat('7', $size - 2),
       'space-separated decimals' => $fill('"1.2345 1.23 '),
+      // Re-check 5, whole values: one value start followed by 256 KB of
+      // padding and a pair that is not the whole value, and near-miss values
+      // (a pair, then one more character) at every delimiter.
+      'long padding' => '"' . str_repeat(' ', $size - 20) . '45.5231 -122.6765x',
+      'near-miss values' => $fill('>45.1234 -122.123x<'),
       'mixed' => $mixed,
     ];
   }

@@ -93,21 +93,27 @@ final class MetadataStripper {
   private static ?string $nameBytes = NULL;
 
   /**
-   * Coordinates in a value, whatever the property is called.
+   * A value that is one coordinate, whatever the property is called.
    *
-   * Three forms:
-   * - a decimal-degree pair, each number with 3 to 20 decimals (100 m at
-   *   worst; floats print at most 17), separated by a comma or semicolon,
-   *   anywhere in a value;
-   * - the same pair separated by whitespace (GeoRSS's "45.5231 -122.6765"),
-   *   when it starts a value, so brush dabs ("d 0.395604 0.488372") and
-   *   prose do not count;
-   * - XMP's own GPSCoordinate form, DDD,MM.mmmmN or DDD,MM,SSN.
-   * Every quantifier is bounded, and each branch can only start at the
-   * beginning of a number or of a value, so the match is linear however the
-   * bytes are arranged.
+   * Only a whole value counts: an attribute value, an element's text or a
+   * list item, from its delimiter ('>', a quote, or the packet's start) to
+   * its end ('<', a quote, or the packet's end), trimmed of any whitespace
+   * (CR, LF and no-break spaces included, which xmpHasCoordinateValue()
+   * turns into plain spaces first) and of a CDATA wrapper. It must be
+   * exactly one of:
+   * - a decimal-degree pair, each number with 3 to 20 decimals and an
+   *   optional sign, separated by a comma or semicolon (up to 32 whitespace
+   *   characters either side) or by 1 to 64 whitespace characters;
+   * - XMP's GPSCoordinate, DDD,MM.mmmmN or DDD,MM,SSN, alone or as a pair;
+   * - WKT, POINT(x y) or POINT Z (x y z);
+   * - a pair in brackets, [x, y] or (x, y).
+   * Each pair must be plausible: both numbers at most 180, one at most 90.
+   * So a rectangle or a list of numbers (Windows face regions, Camera Raw
+   * settings) is not a coordinate, and nor is a pair inside longer text.
+   * Every quantifier inside a value is bounded; the trimming is possessive,
+   * and a value can only start at a delimiter, so the match is linear.
    */
-  private const XMP_COORDINATES = '/(?:^|[^\d.])[-+]?\d{1,3}\.\d{3,20}[ \t]{0,8}[,;][ \t]{0,8}[-+]?\d{1,3}\.\d{3}|[>"\'][ \t\r\n]{0,8}[-+]?\d{1,3}\.\d{3,20}[ \t\r\n]{1,8}[-+]?\d{1,3}\.\d{3}|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,20}|,\d{1,2}(?:\.\d{1,20})?)[NSEW](?![a-z])/i';
+  private const XMP_COORDINATE_VALUE = '/(?:^|[>"\'])[ \t\r\n]*+(?:<!\[CDATA\[[ \t\r\n]*+)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\))[ \t\r\n]*+(?:\]\]>[ \t\r\n]*+)?(?=[<"\']|\z)/i';
 
   /**
    * The largest XMP packet examined for a location.
@@ -1042,9 +1048,9 @@ final class MetadataStripper {
   /**
    * Whether an XMP packet records a location.
    *
-   * A location property (see xmpLocationNames()), or coordinates in any
-   * value. A packet over XMP_SCAN_LIMIT is assumed to hold one. Every step is
-   * linear in the packet's length.
+   * A location property (see xmpLocationNames()), or a value that is a
+   * coordinate (see XMP_COORDINATE_VALUE). A packet over XMP_SCAN_LIMIT is
+   * assumed to hold one. Every step is linear in the packet's length.
    */
   private static function xmpHasLocation(string $xmp): bool {
     if (strlen($xmp) > self::XMP_SCAN_LIMIT) {
@@ -1054,8 +1060,33 @@ final class MetadataStripper {
       $xmp = str_replace("\x00", '', $xmp);
     }
     $names = self::xmpLocationNames($xmp);
+    return $names === NULL || $names !== [] || self::xmpHasCoordinateValue($xmp);
+  }
+
+  /**
+   * Whether any value in an XMP packet is a coordinate.
+   *
+   * Character references to ASCII characters are read first, so a value
+   * written as "45.5231,&#xA;-122.6765" (the XMP Toolkit's newline in an
+   * attribute) is seen as the toolkit's readers see it; a reference to a
+   * no-break space becomes one.
+   */
+  private static function xmpHasCoordinateValue(string $xmp): bool {
+    if (str_contains($xmp, '&#')) {
+      $xmp = preg_replace_callback('/&#(?:[xX]([0-9a-fA-F]{1,6})|([0-9]{1,7}));/', static function (array $match): string {
+        $code = isset($match[2]) ? (int) $match[2] : (int) hexdec($match[1]);
+        return $code < 128 ? chr($code) : ($code === 160 ? "\xC2\xA0" : $match[0]);
+      }, $xmp);
+      if ($xmp === NULL) {
+        // The references could not be read: assume the worst.
+        return TRUE;
+      }
+    }
+    // A no-break space (UTF-8, or a lone byte from a UTF-16 packet whose
+    // zero bytes were taken out) separates like a space.
+    $xmp = str_replace(["\xC2\xA0", "\xA0"], ' ', $xmp);
     // A pattern that fails to run (FALSE) counts as a match.
-    return $names === NULL || $names !== [] || preg_match(self::XMP_COORDINATES, $xmp) !== 0;
+    return preg_match(self::XMP_COORDINATE_VALUE, $xmp) !== 0;
   }
 
   /**

@@ -36,17 +36,18 @@
    * How an XMP location is found; the same rules as MetadataStripper.
    *
    * Keywords first, with a literal alternation, which is linear; each hit is
-   * then examined in a bounded window (see xmpLocationNamed()). Coordinates
-   * in a value are matched with bounded quantifiers that can only start at
-   * the beginning of a number or of a value: a decimal pair (3 to 20
-   * decimals each) separated by a comma or semicolon anywhere, or by
-   * whitespace when it starts a value (GeoRSS); or XMP's GPSCoordinate form.
-   * No pattern here can backtrack over a long run.
+   * then examined in a bounded window (see xmpLocationNamed()). A value that
+   * is exactly one coordinate, trimmed (a decimal pair, GPSCoordinate, WKT
+   * POINT or a bracketed pair, plausible as degrees), whatever its name:
+   * see MetadataStripper::XMP_COORDINATE_VALUE for the rules, which this
+   * pattern is built from. Every quantifier inside a value is bounded and a
+   * value starts only at a delimiter, so nothing here can backtrack over a
+   * long run more than once.
    */
   const XMP_NAME_HITS =
     /latitude|longitude|longtitude|altitude|gps|locationcreated|locationshown|[:<](?:lat|lon|lng|long)(?![\w.-])/gi;
-  const XMP_COORDINATES =
-    /(?:^|[^\d.])[-+]?\d{1,3}\.\d{3,20}[ \t]{0,8}[,;][ \t]{0,8}[-+]?\d{1,3}\.\d{3}|[>"'][ \t\r\n]{0,8}[-+]?\d{1,3}\.\d{3,20}[ \t\r\n]{1,8}[-+]?\d{1,3}\.\d{3}|(?:^|[^\d.,])\d{1,3},\d{1,2}(?:\.\d{1,20}|,\d{1,2}(?:\.\d{1,20})?)[NSEW](?![a-z])/i;
+  const XMP_COORDINATE_VALUE =
+    /(?:^|[>"'])[ \t\r\n]*(?:<!\[CDATA\[[ \t\r\n]*)?(?:(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))|(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW](?:(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})(?:1[0-7]\d|0?\d{1,2}|180),[0-5]?\d(?:\.\d{1,20}|,[0-5]?\d(?:\.\d{1,20})?)[NSEW])?|POINT[ \t\r\n]{0,8}(?:Z[ \t\r\n]{0,8})?\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})[ \t\r\n]{1,64}[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))(?:[ \t\r\n]{1,64}[-+]?\d{1,6}(?:\.\d{1,20})?)?[ \t\r\n]{0,32}\)|\[[ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\]|\([ \t\r\n]{0,32}(?:[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})|[-+]?(?:(?:1[0-7]\d|0?\d{1,2})\.\d{3,20}|180\.0{3,20})(?:[ \t\r\n]{0,32}[,;][ \t\r\n]{0,32}|[ \t\r\n]{1,64})[-+]?(?:0?[0-8]?\d\.\d{3,20}|0?90\.0{3,20}))[ \t\r\n]{0,32}\))[ \t\r\n]*(?:\]\]>[ \t\r\n]*)?(?=[<"']|$)/i;
 
   /**
    * The largest XMP packet examined; a larger one is assumed to hold a
@@ -338,7 +339,28 @@
     if (/\xfe\xff|\xff\xfe|<\0[?x]\0|\0<\0[?x]/.test(text)) {
       text = text.replace(/\0/g, '');
     }
-    return xmpLocationNamed(text) || XMP_COORDINATES.test(text);
+    if (xmpLocationNamed(text)) {
+      return true;
+    }
+    // Character references to ASCII characters are read first (the XMP
+    // Toolkit writes a newline in an attribute as &#xA;); a no-break space
+    // is written as its UTF-8 bytes, as a latin1 decode of the packet has it.
+    if (text.indexOf('&#') !== -1) {
+      text = text.replace(
+        /&#(?:x([0-9a-f]{1,6})|(\d{1,7}));/gi,
+        (m, hex, dec) => {
+          const code = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+          if (code < 128) {
+            return String.fromCharCode(code);
+          }
+          return code === 160 ? '\u00C2\u00A0' : m;
+        },
+      );
+    }
+    // A no-break space (UTF-8, or a lone byte from a UTF-16 packet whose
+    // zero bytes were taken out) separates like a space.
+    text = text.replace(/\u00C2\u00A0/g, ' ').replace(/\u00A0/g, ' ');
+    return XMP_COORDINATE_VALUE.test(text);
   }
 
   /**

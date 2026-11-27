@@ -325,13 +325,17 @@ final class MetadataStripperTest extends UnitTestCase {
    * The value and name forms the reviews found getting past the safety net.
    *
    * From TestImages::xmpLocationForms(), which the browser test checks too.
-   * XMP's own GPSCoordinate form under a name with no GPS in it, decimal
-   * pairs with three decimals or as floats print them, separated by a comma,
-   * a semicolon or (GeoRSS) a space, and location elements with no prefix or
-   * a non-ASCII one: each is removed, or its packet dropped, in a JPEG, a PNG
-   * and a WebP. Version numbers, dates, document IDs, brush dabs, a crop, a
-   * place name and free text are not locations and keep their packet; free
-   * text that gives a place is out of scope, as the README says.
+   * Location elements with no prefix or a non-ASCII one, and values that are
+   * one coordinate under a name with no GPS in it: decimal pairs (as floats
+   * print them too) separated by a comma, a semicolon or whitespace however
+   * indented, XMP's GPSCoordinate form, WKT, a bracketed pair, CDATA and a
+   * line break written as a character reference. Each is removed, or its
+   * packet dropped, in a JPEG, a PNG and a WebP. Windows face rectangles,
+   * Camera Raw number lists, MWG face areas, implausible pairs, version
+   * numbers, dates, document IDs, brush dabs, a crop, a place name, free text
+   * and a pair inside longer text are not locations, and keep their packet
+   * byte for byte; prose that gives a place is out of scope, as the README
+   * says.
    */
   public function testLocationOnlyGapForms(): void {
     foreach (TestImages::xmpLocationForms() as $label => [$xmp, $located, $needle]) {

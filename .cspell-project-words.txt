@@ -50,6 +50,7 @@ manytiles
 mdat
 miaf
 mntr
+MPRI
 nclx
 northwind
 nsew
