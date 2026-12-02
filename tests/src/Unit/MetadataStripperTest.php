@@ -23,6 +23,16 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 final class MetadataStripperTest extends UnitTestCase {
 
   /**
+   * Milliseconds after which a step counts as hung, never as merely slow.
+   *
+   * A pattern that backtracks takes seconds or minutes on these inputs; the
+   * stripper takes 0.4 to 3.6 ms on them, and about 15 ms on a large JPEG.
+   * A limit in milliseconds can fail on a busy CI runner, so this one is in
+   * seconds, and only a stall can reach it.
+   */
+  private const HANG_MS = 5000;
+
+  /**
    * The stripper under test.
    */
   private MetadataStripper $stripper;
@@ -366,20 +376,20 @@ final class MetadataStripperTest extends UnitTestCase {
    * XMP built to make a backtracking pattern stall is read in linear time.
    *
    * Each 256 KB run, in a JPEG, a PNG and a WebP, through the report, the
-   * full clean and the location-only clean: under 50 ms each.
+   * full clean and the location-only clean, with nothing near HANG_MS.
    */
   #[DataProvider('adversarialRunProvider')]
   public function testAdversarialXmpIsLinear(string $name): void {
     $run = TestImages::adversarialRuns()[$name];
     foreach (TestImages::withXmp($run) as $format => $file) {
       [$report, $ms] = self::timed(fn() => $this->stripper->inspect($file));
-      $this->assertLessThan(50, $ms, "$name $format: inspect");
+      $this->assertLessThan(self::HANG_MS, $ms, "$name $format: inspect");
       [$clean, $ms] = self::timed(fn() => $this->stripper->strip($file));
-      $this->assertLessThan(50, $ms, "$name $format: strip");
+      $this->assertLessThan(self::HANG_MS, $ms, "$name $format: strip");
       $this->assertNotNull($clean);
       $this->assertStringNotContainsString(substr($run, 0, 64), $clean, "$name $format");
       [$located, $ms] = self::timed(fn() => $this->stripper->strip($file, 1, TRUE));
-      $this->assertLessThan(50, $ms, "$name $format: location-only");
+      $this->assertLessThan(self::HANG_MS, $ms, "$name $format: location-only");
       $this->assertNotNull($located);
       $this->assertFalse($this->stripper->inspect($located)->hasLocation(), "$name $format: location-only leaves none");
       $this->assertInstanceOf(MetadataReport::class, $report);
@@ -424,7 +434,7 @@ final class MetadataStripperTest extends UnitTestCase {
     $start = hrtime(TRUE);
     $this->assertFalse($this->stripper->inspect($five)->hasLocation());
     $this->assertNotNull($this->stripper->strip($five, 1, TRUE));
-    $this->assertLessThan(50, (hrtime(TRUE) - $start) / 1e6);
+    $this->assertLessThan(self::HANG_MS, (hrtime(TRUE) - $start) / 1e6);
 
     // A JPEG's XMP segment cannot be that large; a PNG or WebP chunk can.
     $over = TestImages::withXmp(str_repeat('a', MetadataStripper::XMP_SCAN_LIMIT + 1));
@@ -657,8 +667,8 @@ final class MetadataStripperTest extends UnitTestCase {
     $clean = $this->stripper->strip($jpeg);
     $ms = (hrtime(TRUE) - $start) / 1e6;
     $this->assertNotNull($clean);
-    // Typically about 15 ms for a 2-3 MB file; the bound allows slow CI.
-    $this->assertLessThan(1000, $ms);
+    // Typically about 15 ms for a 2-3 MB file.
+    $this->assertLessThan(self::HANG_MS, $ms);
   }
 
 }

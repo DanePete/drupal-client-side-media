@@ -473,9 +473,10 @@ overall deadline, falling back to the original.
   - Originals are copied first to `--backup-dir`, by default
     `private://client_side_media/backups/<date>`, with a `manifest.csv`.
     The backup directory must be private files or a directory on the server
-    outside the web root: public files, the temporary directory and remote
-    schemes are refused, since the copies keep everything being removed, GPS
-    included. Without private files, give `--backup-dir` or `--no-backup`.
+    outside the web root: `public://`, `temporary://` and remote schemes
+    are refused, since the copies keep everything being removed, GPS
+    included. Without private files there is no default: give `--backup-dir`
+    with a directory outside the web root, or `--no-backup`.
   - **Delete the backups once you have checked the cleaned files.** The
     command says where they are after each write; nothing deletes them for
     you.

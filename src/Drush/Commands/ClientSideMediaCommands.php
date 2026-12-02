@@ -86,7 +86,7 @@ final class ClientSideMediaCommands extends DrushCommands {
   #[CLI\Option(name: 'dry-run', description: 'Show what would change without writing. On by default; --no-dry-run writes.')]
   #[CLI\Option(name: 'location-only', description: 'Only touch files with coordinates, and remove only those: EXIF GPS, and XMP GPS, latitude, longitude and altitude properties in any namespace (DJI drones included). Creator, rights and textual places such as photoshop:City and Iptc4xmpCore:Location are kept. This removes structured location data only: location names, and values that are exactly one coordinate in a listed notation (see the README); Camera Raw (crs) values are exempt, and coordinates written as free text in a caption stay. A full --strip is the guarantee.')]
   #[CLI\Option(name: 'ignore-field-settings', description: 'Clean files even when a field using them keeps metadata or is not processed, or nothing uses them.')]
-  #[CLI\Option(name: 'backup-dir', description: 'Where to copy originals before cleaning: private:// or a directory outside the web root. Defaults to private://client_side_media/backups/<date>. The copies keep their metadata; delete them once checked.')]
+  #[CLI\Option(name: 'backup-dir', description: 'Where to copy originals before cleaning: private:// or a directory outside the web root. Defaults to private://client_side_media/backups/<date>, so a site without private files must give one (or --no-backup). The copies keep their metadata; delete them once checked.')]
   #[CLI\Option(name: 'no-backup', description: 'Do not keep originals.')]
   #[CLI\Option(name: 'list', description: 'List each file with metadata and what happens to it, instead of totals.')]
   #[CLI\Option(name: 'limit', description: 'Stop after this many files; 0 for all.')]
@@ -134,7 +134,7 @@ final class ClientSideMediaCommands extends DrushCommands {
           ? $options['backup-dir']
           : ($this->streamWrapperManager->isValidScheme('private') ? 'private://client_side_media/backups/' . date('Ymd-His') : NULL);
         if ($backup_dir === NULL) {
-          throw new \RuntimeException(dt('Private files are not set up, so there is nowhere safe to keep the originals. Give --backup-dir, or --no-backup to discard them.'));
+          throw new \RuntimeException(dt('Private files are not set up, so there is no safe default place for the originals. Give --backup-dir with a directory outside the web root, set file_private_path in settings.php, or give --no-backup to discard the originals.'));
         }
         try {
           $this->audit->assertSafeBackupDirectory($backup_dir);

@@ -55,6 +55,23 @@ abstract class ClientSideMediaTestBase extends WebDriverTestBase {
   }
 
   /**
+   * Makes the pages that follow simulate a browser, before any script runs.
+   *
+   * What the test's browser offers depends on where the test runs: a test
+   * site on http://localhost (drupal.org's CI) is a secure context and gets
+   * WebCodecs, one on another HTTP host does not, and HEVC decoders depend
+   * on the machine. A test of one of those cases sets it up here instead.
+   *
+   * @param string $browser
+   *   A library of client_side_media_test: 'plain_http' (not a secure
+   *   context, no WebCodecs) or 'mac_without_hevc' (a secure context on
+   *   macOS whose WebCodecs decoders turn HEVC and HEIC down).
+   */
+  protected function simulateBrowser(string $browser): void {
+    $this->container->get('state')->set('client_side_media_test.browser', $browser);
+  }
+
+  /**
    * Chooses files in an upload field, as a person would.
    *
    * @param string $name

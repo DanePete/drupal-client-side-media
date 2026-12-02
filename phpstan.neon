@@ -13,11 +13,14 @@ parameters:
     - profile
   reportUnmatchedIgnoredErrors: false
   ignoreErrors:
-    # Drupal 12 declares KernelTestBase::$container as ?ContainerBuilder,
-    # because register() fills it in before setUp(); it is never NULL while
-    # a test method runs. Drupal 11 leaves the property untyped, so this
-    # matches only on 12.
+    # Drupal 12 declares KernelTestBase::$container as nullable, because
+    # register() fills it in before setUp(); it is never NULL while a test
+    # method runs. 12.0.0-beta2 types it ?ContainerBuilder, and 12.x-dev
+    # (core's main branch, as drupal.org CI's next-major job installs it)
+    # ?ContainerInterface, Symfony's. Drupal 11 leaves the property untyped,
+    # so this matches only on 12.
     -
       identifier: method.nonObject
-      message: '#^Cannot call method \w+\(\) on Drupal\\Core\\DependencyInjection\\ContainerBuilder\|null\.$#'
+      message: '#^Cannot call method \w+\(\) on (Drupal\\Core\\DependencyInjection\\ContainerBuilder|Symfony\\Component\\DependencyInjection\\ContainerInterface)\|null\.$#'
       path: tests/src/*
+      reportUnmatched: false

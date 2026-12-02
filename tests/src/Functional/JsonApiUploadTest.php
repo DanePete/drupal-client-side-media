@@ -41,7 +41,7 @@ final class JsonApiUploadTest extends BrowserTestBase {
   protected function setUp(): void {
     parent::setUp();
     $this->createArticleWithFields();
-    $this->config('jsonapi.settings')->set('read_only', FALSE)->save(TRUE);
+    $this->config('jsonapi.settings')->set('read_only', FALSE)->save();
     $this->container->get('router.builder')->rebuild();
     $this->drupalLogin($this->drupalCreateUser(['create article content', 'edit own article content', 'access content']));
   }

@@ -37,61 +37,64 @@ final class ThemeAndLocaleTest extends ClientSideMediaTestBase {
   }
 
   /**
-   * Skips a test of a theme this codebase does not have.
-   *
-   * Drupal 12 core ships neither Olivero nor Claro (both moved to contrib),
-   * so on 12 these run only where the contrib theme is installed. The same
-   * uploads are covered there by testDefaultAdmin() and the Stark-themed
-   * tests.
-   */
-  private function requireTheme(string $theme): void {
-    if (!array_key_exists($theme, $this->container->get('extension.list.theme')->getList())) {
-      $this->markTestSkipped("The $theme theme is not in this codebase (Drupal 12 core does not ship it).");
-    }
-  }
-
-  /**
    * Olivero, as a site's front-end theme for its node forms.
+   *
+   * Drupal 12 core does not ship Olivero (it moved to contrib), so there
+   * this runs only where the contrib theme is installed; the Stark-themed
+   * tests cover the same uploads.
    */
   public function testOlivero(): void {
-    $this->requireTheme('olivero');
+    if (!array_key_exists('olivero', $this->container->get('extension.list.theme')->getList())) {
+      $this->markTestSkipped(sprintf('The olivero theme is not in this codebase (Drupal %s); Drupal 12 core does not ship it.', \Drupal::VERSION));
+    }
     $this->container->get('theme_installer')->install(['olivero']);
     $this->config('system.theme')->set('default', 'olivero')->save();
     $this->config('node.settings')->set('use_admin_theme', FALSE)->save();
     $this->drupalGet('node/add/article');
     $this->assertSession()->elementExists('css', 'body.path-node');
-    $this->assertStringContainsString('olivero', (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")'));
+    $this->assertStringContainsString('olivero', $this->stylesheets());
     $this->uploadAndCheck('files[field_image_0]');
   }
 
   /**
-   * Claro, as the admin theme, with a multiple-value field.
+   * Every admin theme core ships here, each on a multiple-value field.
+   *
+   * Which ones exist depends on the core: Claro alone on 11.3, Claro and
+   * Default Admin on 11.4, and Default Admin alone on 12, where Claro moved
+   * to contrib. Rather than name them, this takes every theme core ships
+   * that a site can choose, other than Stark and Olivero (the front-end
+   * themes), so a renamed or new admin theme is tested too. At least one
+   * must be found: a core with none would leave the admin form untested.
    */
-  public function testClaro(): void {
-    $this->requireTheme('claro');
-    $this->container->get('theme_installer')->install(['claro']);
-    $this->config('system.theme')->set('admin', 'claro')->save();
+  public function testAdminThemes(): void {
+    $list = $this->container->get('extension.list.theme');
+    $front_end = ['stark', 'olivero'];
+    $themes = [];
+    foreach ($list->getAllAvailableInfo() as $name => $info) {
+      if (str_starts_with($list->getPath($name), 'core/themes/') && empty($info['hidden']) && !in_array($name, $front_end, TRUE)) {
+        $themes[] = $name;
+      }
+    }
+    $this->assertNotEmpty($themes, sprintf('Drupal %s core ships no admin theme here; the themes in this codebase are: %s.', \Drupal::VERSION, implode(', ', array_keys($list->getAllAvailableInfo()))));
+
     $this->config('node.settings')->set('use_admin_theme', TRUE)->save();
     $this->grantCurrentUser(['view the administration theme']);
-    $this->drupalGet('node/add/article');
-    $this->assertStringContainsString('claro', (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")'));
-    $this->uploadAndCheck('files[field_gallery_0][]');
-    // The summary survives the AJAX replacement and sits outside the field.
-    $this->assertJsCondition('document.querySelector(".client-side-media-status").nextElementSibling.id.endsWith("ajax-wrapper")');
+    foreach ($themes as $index => $theme) {
+      $this->container->get('theme_installer')->install([$theme]);
+      $this->config('system.theme')->set('admin', $theme)->save();
+      $this->drupalGet('node/add/article');
+      $this->assertStringContainsString($theme, $this->stylesheets(), "The node form uses $theme.");
+      $this->uploadAndCheck('files[field_gallery_0][]', $index + 1);
+      // The summary survives the AJAX replacement and sits outside the field.
+      $this->assertJsCondition('document.querySelector(".client-side-media-status").nextElementSibling.id.endsWith("ajax-wrapper")', 10000, "The status summary sits outside the field under $theme.");
+    }
   }
 
   /**
-   * Core's default admin theme, on the same multiple-value field.
+   * The stylesheets the page loaded, by URL.
    */
-  public function testDefaultAdmin(): void {
-    $this->container->get('theme_installer')->install(['default_admin']);
-    $this->config('system.theme')->set('admin', 'default_admin')->save();
-    $this->config('node.settings')->set('use_admin_theme', TRUE)->save();
-    $this->grantCurrentUser(['view the administration theme']);
-    $this->drupalGet('node/add/article');
-    $this->assertStringContainsString('default_admin', (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")'));
-    $this->uploadAndCheck('files[field_gallery_0][]');
-    $this->assertJsCondition('document.querySelector(".client-side-media-status").nextElementSibling.id.endsWith("ajax-wrapper")');
+  private function stylesheets(): string {
+    return (string) $this->getSession()->evaluateScript('Array.from(document.styleSheets).map((s) => s.href || "").join(" ")');
   }
 
   /**

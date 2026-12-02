@@ -19,6 +19,11 @@ final class ClientSideMediaTestHooks {
   ) {}
 
   /**
+   * The browsers a test can simulate, each a library of this module.
+   */
+  private const BROWSERS = ['plain_http', 'mac_without_hevc'];
+
+  /**
    * Implements hook_page_attachments().
    *
    * @param array<string, mixed> $attachments
@@ -28,6 +33,10 @@ final class ClientSideMediaTestHooks {
   public function pageAttachments(array &$attachments): void {
     if ($this->state->get('client_side_media_test.no_support')) {
       $attachments['#attached']['library'][] = 'client_side_media_test/no_support';
+    }
+    $browser = $this->state->get('client_side_media_test.browser');
+    if (in_array($browser, self::BROWSERS, TRUE)) {
+      $attachments['#attached']['library'][] = 'client_side_media_test/' . $browser;
     }
     $attachments['#cache']['max-age'] = 0;
   }

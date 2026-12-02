@@ -13,16 +13,33 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
- * Tests processing in a real browser over plain HTTP, as CI runs it.
+ * Tests processing in a real browser, as CI runs it.
  *
- * Over HTTP the browser has no WebCodecs, so this covers everything that
- * needs only canvas and bytes: resizing, rotation, lossless cleaning, WebP,
- * transparency, pass-through, the HEIC message, and the server fallback.
- * SecureContextTest covers AVIF and the HEVC path.
+ * This covers everything that needs only canvas and bytes: resizing,
+ * rotation, lossless cleaning, WebP, transparency, pass-through, the HEIC
+ * messages, and the server fallback. None of it depends on whether the test
+ * site is a secure context, which its host decides (http://localhost is, as
+ * on drupal.org's CI; other HTTP hosts are not); the HEIC messages that do
+ * set up the browser they describe (simulateBrowser()). SecureContextTest
+ * covers AVIF and the HEVC path in a real secure context.
  */
 #[Group('client_side_media')]
 #[RunTestsInSeparateProcesses]
 final class ProcessingTest extends ClientSideMediaTestBase {
+
+  /**
+   * Milliseconds after which a reader counts as hung, never as merely slow.
+   *
+   * The inputs here were built because they hung the tab: 13 to 47 seconds
+   * each before their fixes, or still running after minutes. Fixed, they
+   * take 0.1 to 52 ms on a developer's machine and 253 ms at worst on a
+   * loaded drupal.org CI runner (a cold first call). A limit in milliseconds
+   * failed there under load; this one is in seconds, so only a hang can
+   * reach it. What bounds the work is asserted directly where the reader
+   * exposes it: which of its own limits refused each input, and how many
+   * bytes it built.
+   */
+  private const HANG_MS = 5000;
 
   /**
    * A large sideways phone photo is fixed in the browser before upload.
@@ -140,9 +157,20 @@ final class ProcessingTest extends ClientSideMediaTestBase {
 
   /**
    * Over HTTP a HEIC photo cannot be converted, and the editor is told why.
+   *
+   * The page is made what plain HTTP gives before any script runs, because
+   * the test site's own host decides otherwise: drupal.org's CI serves it
+   * from http://localhost, which browsers count as secure.
    */
   public function testHeicOverHttp(): void {
+    $this->simulateBrowser('plain_http');
     $this->drupalGet('node/add/article');
+    $this->assertSame(
+      ['secure' => FALSE, 'VideoDecoder' => 'undefined', 'ImageDecoder' => 'undefined'],
+      // A string keeps the order of the keys; the driver sorts an object's.
+      json_decode((string) $this->getSession()->evaluateScript('JSON.stringify({ secure: window.isSecureContext, VideoDecoder: typeof window.VideoDecoder, ImageDecoder: typeof window.ImageDecoder })'), TRUE),
+      sprintf('The page at %s is what plain HTTP gives.', $this->getSession()->evaluateScript('location.origin')),
+    );
     $this->choose('files[field_image_0]', [$this->fixture(TestImages::heicGrid(), 'IMG_0001.HEIC')]);
     $this->assertJsCondition('document.querySelector(".client-side-media-status__alert p") !== null', 30000);
     $alert = $this->assertSession()->elementExists('css', '.client-side-media-status__alert');
@@ -155,23 +183,32 @@ final class ProcessingTest extends ClientSideMediaTestBase {
   /**
    * A secure page with no HEIC decoder at all points to another browser.
    *
-   * What Chrome without an HEVC decoder on a Mac shows. The page is made to
-   * look like one: secure, on macOS. Its real origin is still insecure, so
-   * WebCodecs stays hidden and nothing can decode the photo. There is no
-   * server fallback for HEIC, so the photo is refused, not uploaded.
+   * What Chrome without an HEVC decoder on a Mac shows. The page is made one
+   * before any script runs: secure, on macOS, with WebCodecs decoders that
+   * turn HEVC and HEIC down, whatever the test's own browser can decode.
+   * There is no server fallback for HEIC, so the photo is refused, not
+   * uploaded.
    */
   public function testHeicWithNoDecoder(): void {
+    $this->simulateBrowser('mac_without_hevc');
     $this->drupalGet('node/add/article');
-    $this->getSession()->executeScript(<<<'JS'
-      Object.defineProperty(window, 'isSecureContext', { get: () => true, configurable: true });
-      Object.defineProperty(navigator, 'userAgentData', { get: () => ({ platform: 'macOS' }), configurable: true });
-      Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel', configurable: true });
-      JS);
-    $this->assertTrue($this->getSession()->evaluateScript('window.isSecureContext === true && typeof window.VideoDecoder === "undefined"'), 'The page looks secure but has no WebCodecs.');
+    $this->assertSame(
+      ['secure' => TRUE, 'platform' => 'MacIntel', 'userAgentData' => 'macOS', 'VideoDecoder' => 'object'],
+      json_decode((string) $this->getSession()->evaluateScript('JSON.stringify({ secure: window.isSecureContext, platform: navigator.platform, userAgentData: navigator.userAgentData.platform, VideoDecoder: typeof window.VideoDecoder })'), TRUE),
+      'The page is a secure one on macOS, with the simulated decoders.',
+    );
     $this->choose('files[field_image_0]', [$this->fixture(TestImages::heicGrid(), 'IMG_0003.HEIC')]);
     $this->assertJsCondition('document.querySelector(".client-side-media-status__alert p") !== null', 30000);
     $text = $this->assertSession()->elementExists('css', '.client-side-media-status__alert')->getText();
     $this->assertStringContainsString('IMG_0003.HEIC could not be converted. This browser could not read the HEIC photo. Try another browser, such as Safari, or upload a JPEG instead.', $text);
+    // The photo reached the HEVC path: the image decoder declined the file
+    // (its type is the browser's guess from the name), then the grid's codec
+    // was asked for and turned down.
+    $queries = $this->getSession()->evaluateScript('window.clientSideMediaTestDecoderQueries');
+    $this->assertIsArray($queries);
+    $this->assertCount(2, $queries, (string) json_encode($queries));
+    $this->assertStringStartsWith('ImageDecoder image/', $queries[0]);
+    $this->assertSame('VideoDecoder hvc1.1.6.L93.B0', $queries[1]);
     $this->assertSame([], $this->received());
   }
 
@@ -444,14 +481,15 @@ final class ProcessingTest extends ClientSideMediaTestBase {
   }
 
   /**
-   * Hostile HEIF and AVIF containers cost a bounded few milliseconds.
+   * Hostile HEIF and AVIF containers are stopped by the reader's own limits.
    *
-   * The two shapes that stalled or crashed the tab before (32 KB of
-   * zero-size item records; 160,000 reference boxes), then a seeded fuzz of
-   * the iPhone-style grid: random truncations and random byte flips. Each
-   * input must come back from the reader without throwing, well inside the
-   * budget; the budget is loose because CI machines are busy, and the
-   * measured times are far below it.
+   * The shapes that stalled or crashed the tab before (32 KB of zero-size
+   * item records; 160,000 reference boxes; and the reviews' later ones),
+   * then a seeded fuzz of the iPhone-style grid: random truncations and
+   * random byte flips. Each input must come back from the reader without
+   * throwing. Each shape must be refused by the limit meant for it, named by
+   * the reader's error, with the bytes it built inside its byte budget, and
+   * nothing may come near HANG_MS.
    */
   public function testHostileContainers(): void {
     $this->drupalGet('node/add/article');
@@ -506,6 +544,11 @@ final class ProcessingTest extends ClientSideMediaTestBase {
             planned,
             threw,
             wellFormed: info ? info.wellFormed : null,
+            // Why the reader gave up on the file, in its own words.
+            refused: info && info.error ? String(info.error.message) : null,
+            // Item bytes built by reading and planning, for the byte budget.
+            copied: info && info.parsed ? info.parsed.copied : null,
+            size: b.length,
           };
         };
         const out = { shapes: {}, fuzz: { runs: 0, maxMs: 0, threw: [], parsed: 0 } };
@@ -560,35 +603,43 @@ final class ProcessingTest extends ClientSideMediaTestBase {
         return out;
       })()
       JS);
-    // Refused while the container is read, or read and then refused when
-    // the decode is planned, or (one harmless shape) read and planned.
+    // How each shape is stopped, in the reader's own words: refused while
+    // the container is read, read and then refused when the decode is
+    // planned, or (one harmless shape) read and planned. Each refusal names
+    // the limit built for that shape; "too complex" is the work budget.
     $outcomes = [
-      'iloc' => 'unreadable',
-      'iref' => 'unreadable',
-      'exif' => 'plan refused',
-      'grid 8 x 8' => 'plan refused',
-      'grid 64 x 64' => 'plan refused',
-      'auxC named 25,500 times' => 'unreadable',
-      'auxC read through auxl' => 'planned',
-      'tile item with 178,500 associations' => 'unreadable',
-      'tile item with 125 properties' => 'unreadable',
-      '4,032 distinct tiles' => 'plan refused',
-      'two rotations on one item' => 'unreadable',
+      'iloc' => 'unreadable: Item extents are malformed',
+      'iref' => 'unreadable: Too many boxes',
+      'exif' => 'plan refused: Item has no data',
+      'grid 8 x 8' => 'plan refused: Item data is larger than its source',
+      'grid 64 x 64' => 'plan refused: Item data is larger than its source',
+      'auxC named 25,500 times' => 'unreadable: Duplicate property association',
+      'auxC read through auxl' => 'planned: 1 tiles',
+      'tile item with 178,500 associations' => 'unreadable: Duplicate property association',
+      'tile item with 125 properties' => 'unreadable: Too many properties on one item',
+      '4,032 distinct tiles' => 'plan refused: The HEIF structure is too complex to read',
+      'two rotations on one item' => 'unreadable: Repeated transform property',
     ];
     foreach ($result['shapes'] as $name => $shape) {
-      $this->assertNull($shape['threw'], $name);
-      $this->assertLessThan(250, $shape['ms'], $name);
-      $this->assertLessThan(250, $shape['planMs'], $name);
-      $this->assertLessThan(100, $shape['heapMb'], $name);
-      $outcome = $outcomes[preg_replace('/ (heif|avif)$/', '', $name)];
-      $this->assertSame($outcome !== 'unreadable', $shape['wellFormed'], $name);
-      if ($outcome !== 'unreadable') {
-        $this->assertSame($outcome === 'plan refused', str_starts_with((string) $shape['planned'], 'refused: '), "$name: {$shape['planned']}");
+      $figures = "$name: " . json_encode($shape);
+      $this->assertNull($shape['threw'], $figures);
+      $outcome = match (TRUE) {
+        !$shape['wellFormed'] => 'unreadable: ' . $shape['refused'],
+        str_starts_with((string) $shape['planned'], 'refused: ') => 'plan refused: ' . substr((string) $shape['planned'], 9),
+        default => 'planned: ' . $shape['planned'],
+      };
+      $this->assertSame($outcomes[preg_replace('/ (heif|avif)$/', '', $name)], $outcome, $figures);
+      if ($shape['wellFormed']) {
+        // However its items point at the same bytes, a file is never built
+        // into more than LIMITS.copies times its own size.
+        $this->assertLessThanOrEqual($result['limits']['copies'] * $shape['size'], $shape['copied'], $figures);
       }
+      $this->assertLessThan(100, $shape['heapMb'], $figures);
+      $this->assertLessThan(self::HANG_MS, $shape['ms'] + $shape['planMs'], $figures);
     }
     $this->assertSame(600, $result['fuzz']['runs']);
     $this->assertSame([], $result['fuzz']['threw']);
-    $this->assertLessThan(250, $result['fuzz']['maxMs']);
+    $this->assertLessThan(self::HANG_MS, $result['fuzz']['maxMs'], (string) json_encode($result['fuzz']));
     // Some mutations still parse: the fuzz reaches past the first check.
     $this->assertGreaterThan(0, $result['fuzz']['parsed']);
 
@@ -603,8 +654,10 @@ final class ProcessingTest extends ClientSideMediaTestBase {
     $this->choose('files[field_image_0]', [$this->fixture(TestImages::hostileHeif('iref', 160000), 'IMG_2041.HEIC')]);
     $this->assertJsCondition('window.__csmProcessed.length === 1', 30000);
     $processed = $this->getSession()->evaluateScript('window.__csmProcessed[0]');
-    $this->assertSame('unreadable', $processed[0]['reason']);
-    $this->assertLessThan(1000, $processed[0]['ms']);
+    // Unreadable, not 'timeout': the reader refused it, long before the
+    // overall deadline would have let the original go.
+    $this->assertSame('unreadable', $processed[0]['reason'], (string) json_encode($processed));
+    $this->assertLessThan(self::HANG_MS, $processed[0]['ms'], (string) json_encode($processed));
     $this->assertSession()->elementNotExists('css', '[data-client-side-media-busy]');
 
     // On a field that accepts HEIC as it is, the crafted grid goes up as a
@@ -630,8 +683,10 @@ final class ProcessingTest extends ClientSideMediaTestBase {
    * 44 s in csm.readInfo(), and a JPEG with five 64 KB XMP segments 13 s in
    * each of readInfo() and stripLossless(). Every run from
    * TestImages::adversarialRuns(), in a JPEG, a PNG and a WebP, must now be
-   * read and cleaned in under 50 ms each, and the browser must agree with the
-   * server on whether it holds a location. A packet over the 1 MB scan limit
+   * read and cleaned with nothing near HANG_MS (they take about 2 ms), and
+   * the browser must agree with the server on whether it holds a location.
+   * The pattern work has no counter to assert, so the seconds-long ceiling
+   * is what catches a stall here. A packet over the 1 MB scan limit
    * is not read at all: it counts as a location. Then every packet in
    * TestImages::xmpLocationForms(), which the server's unit test checks the
    * same way, must be decided as it expects.
@@ -671,8 +726,8 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           };
         })()
         JS);
-      $this->assertLessThan(50, $figures[$name]['readMs'], "$name: read");
-      $this->assertLessThan(50, $figures[$name]['stripMs'], "$name: clean");
+      $this->assertLessThan(self::HANG_MS, $figures[$name]['readMs'], "$name: read, " . json_encode($figures[$name]));
+      $this->assertLessThan(self::HANG_MS, $figures[$name]['stripMs'], "$name: clean, " . json_encode($figures[$name]));
       $this->assertTrue($figures[$name]['cleaned'], "$name: the XMP is removed");
       $this->assertSame($server->inspect($file)->hasLocation(), $figures[$name]['located'], "$name: the browser and the server agree");
     }

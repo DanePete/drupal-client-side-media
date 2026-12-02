@@ -2,3 +2,13 @@ no_support:
   header: true
   js:
     js/no_support.js: { weight: -100 }
+
+plain_http:
+  header: true
+  js:
+    js/plain_http.js: { weight: -100 }
+
+mac_without_hevc:
+  header: true
+  js:
+    js/mac_without_hevc.js: { weight: -100 }
