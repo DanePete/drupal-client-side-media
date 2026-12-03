@@ -89,6 +89,9 @@ final class ManagedFileIntegration {
       'maxHeight' => $settings->maxHeight,
       'minWidth' => $settings->minWidth,
       'minHeight' => $settings->minHeight,
+      // Core's size check runs first, on the upload as it came; the guard
+      // keeps its own result within the same limit.
+      'maxBytes' => (int) ($validators['FileSizeLimit']['fileLimit'] ?? 0),
     ];
     $ordered = [];
     foreach ($validators as $name => $options) {

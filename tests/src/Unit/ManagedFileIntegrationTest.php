@@ -53,6 +53,7 @@ final class ManagedFileIntegrationTest extends UnitTestCase {
       'maxHeight' => 2560,
       'minWidth' => 10,
       'minHeight' => 10,
+      'maxBytes' => 1000,
     ], $element['#upload_validators']['ClientSideMediaGuard']);
     // Extensions come from the element when the settings have none.
     $this->assertSame(['png', 'jpg'], $element[ManagedFileIntegration::PROPERTY]['extensions']);

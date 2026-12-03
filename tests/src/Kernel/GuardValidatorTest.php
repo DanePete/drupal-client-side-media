@@ -277,6 +277,76 @@ final class GuardValidatorTest extends KernelTestBase {
   }
 
   /**
+   * An animated AVIF over the cap is left whole, not flattened.
+   *
+   * The fixture is two solid frames, 3000 x 100, written by libavif's
+   * avifenc as an image sequence ('avis'). GD reads only its first frame,
+   * so a resize would store a still picture.
+   */
+  public function testAnimatedAvifIsNotFlattened(): void {
+    $avif = (string) file_get_contents(__DIR__ . '/../../fixtures/two-frames-3000x100.avif');
+    if (!function_exists('imagecreatefromavif') || !in_array('avif', $this->container->get('image.factory')->getSupportedExtensions(), TRUE) || !is_array(@getimagesizefromstring($avif))) {
+      $this->markTestSkipped('GD on this host cannot read AVIF.');
+    }
+    $this->assertSame('avif', MetadataStripper::detectFormat($avif));
+    $element = ['#upload_validators' => ['FileIsImage' => []]];
+    ManagedFileIntegration::apply($element, new ProcessingSettings(2560, 2560, OutputFormat::Original, 82, TRUE, TRUE));
+    $file = $this->file($avif, 'moving.avif');
+    $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
+    $this->assertSame(sha1($avif), sha1((string) file_get_contents((string) $file->getFileUri())));
+    $this->assertSame([], $this->messages('status'));
+  }
+
+  /**
+   * Turning or scaling never makes a file larger than the field allows.
+   *
+   * The toolkit saves at core's own JPEG quality, so a small, heavily
+   * compressed photo can come out several times larger. Core checked the
+   * size of the upload before the guard ran, so a larger result would be
+   * stored past the field's limit; the guard keeps the original size and
+   * orientation instead, still without its metadata.
+   */
+  public function testTurningStaysWithinFileSizeLimit(): void {
+    $image = imagecreatetruecolor(400, 300);
+    $this->assertInstanceOf(\GdImage::class, $image);
+    mt_srand(7);
+    for ($y = 0; $y < 300; $y++) {
+      for ($x = 0; $x < 400; $x++) {
+        imagesetpixel($image, $x, $y, mt_rand(0, 0xFFFFFF));
+      }
+    }
+    ob_start();
+    imagejpeg($image, NULL, 5);
+    $jpeg = TestImages::withSegments((string) ob_get_clean(), [TestImages::exifSegment(TestImages::exif(6, TRUE))]);
+    $limit = strlen($jpeg) + 100;
+
+    $element = [
+      '#upload_validators' => [
+        'FileSizeLimit' => ['fileLimit' => $limit],
+        'FileIsImage' => [],
+      ],
+    ];
+    ManagedFileIntegration::apply($element, new ProcessingSettings(0, 0, OutputFormat::Original, 82, TRUE, TRUE));
+    $file = $this->file($jpeg, 'noisy.jpg');
+    $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
+    $bytes = (string) file_get_contents((string) $file->getFileUri());
+    $this->assertLessThanOrEqual($limit, strlen($bytes), 'The stored file is within the field limit.');
+    $this->assertSame(strlen($bytes), $file->getSize());
+    $report = (new MetadataStripper())->inspect($bytes);
+    $this->assertSame([], $report->found, 'The metadata is still removed.');
+    $this->assertSame(6, $report->orientation, 'The orientation is kept as a tag.');
+    $this->assertSame([400, 300], array_slice((array) getimagesizefromstring($bytes), 0, 2));
+    $this->assertCount(1, $this->messages('warning'));
+
+    // With room to spare, the same photo is turned upright as usual.
+    $element['#upload_validators'] = ['FileSizeLimit' => ['fileLimit' => 10 * 1024 * 1024]];
+    ManagedFileIntegration::apply($element, new ProcessingSettings(0, 0, OutputFormat::Original, 82, TRUE, TRUE));
+    $file = $this->file($jpeg, 'roomy.jpg');
+    $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
+    $this->assertSame([300, 400], array_slice((array) getimagesize((string) $file->getFileUri()), 0, 2));
+  }
+
+  /**
    * The resize never goes below the field's minimum.
    */
   public function testMinimumIsFloor(): void {

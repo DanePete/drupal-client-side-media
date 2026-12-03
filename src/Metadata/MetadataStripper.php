@@ -39,6 +39,35 @@ final class MetadataStripper {
   private const PNG_METADATA_CHUNKS = ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME'];
 
   /**
+   * Ancillary PNG chunks that say how the picture is shown, which are kept.
+   *
+   * Critical chunks (IHDR, PLTE, IDAT, IEND) are always kept. Any other
+   * ancillary chunk is dropped, since what it holds cannot be checked:
+   * Content Credentials (caBX) can carry the camera's GPS position, older
+   * ImageMagick wrote EXIF to exIf or zxIf chunks, and vendors add their own.
+   */
+  private const PNG_PICTURE_CHUNKS = [
+    'tRNS', 'cHRM', 'gAMA', 'iCCP', 'sBIT', 'sRGB', 'cICP', 'mDCV', 'cLLI',
+    'bKGD', 'hIST', 'pHYs', 'sPLT', 'acTL', 'fcTL', 'fdAT',
+  ];
+
+  /**
+   * WebP chunks that make up the picture, which are kept.
+   *
+   * Any other chunk is dropped: EXIF and XMP as metadata, and unknown ones,
+   * such as Content Credentials (C2PA), since what they hold cannot be
+   * checked.
+   */
+  private const WEBP_PICTURE_CHUNKS = ['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP'];
+
+  /**
+   * How ImageMagick names the EXIF and XMP it stores in PNG text chunks.
+   *
+   * A hex "raw profile", often compressed, which cannot be edited in place.
+   */
+  private const PNG_RAW_PROFILE = '/^Raw profile type (?:exif|app1|xmp)\x00/i';
+
+  /**
    * Upper bound on TIFF IFD entries read, far above any real camera.
    */
   private const MAX_IFD_ENTRIES = 1000;
@@ -58,8 +87,8 @@ final class MetadataStripper {
    */
   private const TAIL_SIGNATURES = [
     'jpeg' => ["Exif\x00\x00", 'http://ns.adobe.com/', "Photoshop 3.0\x00"],
-    'png' => ['eXIf', 'tEXt', 'zTXt', 'iTXt'],
-    'webp' => ['EXIF', 'XMP '],
+    'png' => ['eXIf', 'tEXt', 'zTXt', 'iTXt', 'caBX', 'exIf', 'zxIf'],
+    'webp' => ['EXIF', 'XMP ', 'C2PA'],
   ];
 
   /**
@@ -202,6 +231,9 @@ final class MetadataStripper {
       'png' => $this->walkPng($bytes, FALSE)[0],
       'webp' => $this->walkWebp($bytes, FALSE)[0],
       'gif' => $this->inspectGif($bytes),
+      // An image sequence ('avis' as the major brand, as browsers read it)
+      // plays; the toolkit would keep its first frame only.
+      'avif' => new MetadataReport('avif', animated: substr($bytes, 8, 4) === 'avis'),
       default => new MetadataReport(self::detectFormat($bytes)),
     };
   }
@@ -526,7 +558,13 @@ final class MetadataStripper {
       return $payload;
     }
     if ($marker === 0xE0 && str_starts_with($payload, "JFIF\x00")) {
-      return $payload;
+      // The header may carry an uncompressed thumbnail after its 14 bytes,
+      // sized by its last two: that goes, the header stays.
+      if (strlen($payload) < 14 || (strlen($payload) === 14 && substr($payload, 12, 2) === "\x00\x00")) {
+        return $payload;
+      }
+      $found[] = MetadataReport::THUMBNAIL;
+      return $location_only ? $payload : substr($payload, 0, 12) . "\x00\x00";
     }
     if ($marker === 0xE2 && str_starts_with($payload, "ICC_PROFILE\x00")) {
       return $payload;
@@ -555,6 +593,12 @@ final class MetadataStripper {
         return NULL;
       }
       return self::locationOnlyXmp($payload, $located);
+    }
+    if ($marker === 0xEB) {
+      // JUMBF, which carries Content Credentials (C2PA): these can record the
+      // location and cannot be edited, so they go in every mode.
+      $found[] = MetadataReport::OTHER;
+      return NULL;
     }
     if ($marker === 0xE2 && str_starts_with($payload, "MPF\x00")) {
       // Multi-picture extras carry their own EXIF and GPS: dropped in every
@@ -593,8 +637,8 @@ final class MetadataStripper {
       $type = substr($b, $pos + 4, 4);
       if ($chunk_len > $len - $pos - 12) {
         // Cut short, or a bogus length: keep the rest as it is, unless it is
-        // a metadata chunk.
-        if (!in_array($type, self::PNG_METADATA_CHUNKS, TRUE)) {
+        // a chunk that would have been dropped.
+        if (self::isPngPictureChunk($type)) {
           $header_complete = !self::holdsMetadata($b, $pos, $len, 'png');
           if ($write) {
             $out .= substr($b, $pos);
@@ -634,11 +678,21 @@ final class MetadataStripper {
         }
         else {
           $found[] = MetadataReport::TEXT;
-          $keep = $location_only ? $data : NULL;
+          // EXIF or XMP as a raw profile is assumed to hold a location, as a
+          // compressed XMP packet is, and never kept by location-only
+          // cleaning.
+          $raw = $type !== 'tIME' && preg_match(self::PNG_RAW_PROFILE, substr($data, 0, 80)) === 1;
+          if ($raw) {
+            $found[] = MetadataReport::LOCATION;
+          }
+          $keep = $location_only && !$raw ? $data : NULL;
         }
         if ($write && $keep !== NULL) {
           $out .= self::pngChunk($type, $keep);
         }
+      }
+      elseif (!self::isPngPictureChunk($type)) {
+        $found[] = MetadataReport::OTHER;
       }
       elseif ($write) {
         $out .= substr($b, $pos, $total);
@@ -694,9 +748,10 @@ final class MetadataStripper {
       $fourcc = substr($b, $pos, 4);
       $size = $pos + 8 <= $riff_end ? self::u32le($b, $pos + 4) : 0;
       if ($pos + 8 > $riff_end || $size > $riff_end - $pos - 8) {
-        // Cut short: keep the rest as it is, unless it is metadata.
+        // Cut short: keep the rest as it is, unless it would have been
+        // dropped.
         $well_formed = FALSE;
-        if ($fourcc !== 'EXIF' && $fourcc !== 'XMP ') {
+        if (in_array($fourcc, self::WEBP_PICTURE_CHUNKS, TRUE)) {
           $header_complete = !self::holdsMetadata($b, $pos, $riff_end, 'webp');
           if ($write) {
             $body .= substr($b, $pos, $riff_end - $pos);
@@ -737,6 +792,9 @@ final class MetadataStripper {
           $body .= $fourcc . pack('V', strlen($kept_xmp)) . $kept_xmp . (strlen($kept_xmp) & 1 ? "\x00" : '');
           $xmp_kept = TRUE;
         }
+      }
+      elseif (!in_array($fourcc, self::WEBP_PICTURE_CHUNKS, TRUE)) {
+        $found[] = MetadataReport::OTHER;
       }
       elseif ($write) {
         if ($fourcc === 'VP8X') {
@@ -1324,6 +1382,14 @@ final class MetadataStripper {
    */
   private static function isUtf16(string $xmp): bool {
     return str_contains($xmp, "\xFE\xFF") || str_contains($xmp, "\xFF\xFE") || preg_match('#<\x00[?x]\x00|\x00<\x00[?x]#', $xmp) !== 0;
+  }
+
+  /**
+   * Whether a PNG chunk is kept: a critical one, or one that shows the picture.
+   */
+  private static function isPngPictureChunk(string $type): bool {
+    // Bit 5 of the first letter is clear (upper case) for critical chunks.
+    return strlen($type) === 4 && ((ord($type[0]) & 0x20) === 0 || in_array($type, self::PNG_PICTURE_CHUNKS, TRUE));
   }
 
   /**

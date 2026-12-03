@@ -928,4 +928,70 @@ final class TestImages {
     return $ftyp . $meta($mdat_body) . $box('mdat', implode('', $tile_data));
   }
 
+  /**
+   * A made-up Content Credentials (C2PA) store holding a location.
+   *
+   * A JUMBF superbox with a JSON assertion in the shape C2PA's stds.exif
+   * assertion takes. Only its bytes matter here: it is never parsed.
+   */
+  public static function contentCredentials(): string {
+    $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
+    $json = '{"@context":{"exif":"http://ns.adobe.com/exif/1.0/"},"exif:GPSLatitude":"0,30.0N","exif:GPSLongitude":"0,30.0E","exif:Make":"Acme Cam 1"}';
+    return $box('jumb', $box('jumd', 'c2pa' . str_repeat("\x00", 12) . "\x03c2pa\x00") . $box('json', $json));
+  }
+
+  /**
+   * Adds chunks to the end of a WebP, in the extended format.
+   *
+   * @param string $webp
+   *   A WebP with a VP8X chunk, such as phoneWebp() makes.
+   * @param array<string, string> $chunks
+   *   Chunk data, keyed by four-character type.
+   */
+  public static function webpWithChunks(string $webp, array $chunks): string {
+    $body = substr($webp, 12);
+    foreach ($chunks as $type => $data) {
+      $body .= $type . pack('V', strlen($data)) . $data . (strlen($data) % 2 ? "\x00" : '');
+    }
+    return 'RIFF' . pack('V', 4 + strlen($body)) . 'WEBP' . $body;
+  }
+
+  /**
+   * A JPEG whose JFIF header carries its own 2 x 1 thumbnail.
+   *
+   * JFIF allows an uncompressed RGB thumbnail inside APP0, after the
+   * densities: here six bytes spelling "Acme!!".
+   */
+  public static function jfifThumbnailJpeg(int $width, int $height): string {
+    $jpeg = self::jpeg($width, $height);
+    assert(substr($jpeg, 2, 2) === "\xFF\xE0");
+    $end = 4 + (ord($jpeg[4]) << 8 | ord($jpeg[5]));
+    $jfif = "JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x02\x01" . 'Acme!!';
+    return "\xFF\xD8" . self::segment(0xE0, $jfif) . substr($jpeg, $end);
+  }
+
+  /**
+   * A PNG carrying EXIF as ImageMagick writes it: a hex "raw profile".
+   *
+   * ImageMagick, and tools built on it, store a JPEG's EXIF and XMP in PNG
+   * text chunks named "Raw profile type exif" and "Raw profile type xmp",
+   * compressed (zTXt) or not (tEXt), hex-encoded.
+   *
+   * @param int $width
+   *   The width.
+   * @param int $height
+   *   The height.
+   * @param bool $compressed
+   *   Whether to write a zTXt chunk rather than tEXt.
+   */
+  public static function rawProfilePng(int $width, int $height, bool $compressed = FALSE): string {
+    $exif = "Exif\x00\x00" . self::exif(1, TRUE);
+    $text = "\nexif\n" . sprintf('%8d', strlen($exif)) . "\n" . implode("\n", str_split(bin2hex($exif), 72)) . "\n";
+    $chunks = [self::pngChunk('tEXt', "Comment\x00Acme Studio")];
+    $chunks[] = $compressed
+      ? self::pngChunk('zTXt', "Raw profile type exif\x00\x00" . gzcompress($text))
+      : self::pngChunk('tEXt', "Raw profile type exif\x00" . $text);
+    return self::pngWithChunks(self::png($width, $height), $chunks);
+  }
+
 }

@@ -81,11 +81,13 @@ final class ProcessingTest extends ClientSideMediaTestBase {
   public function testLosslessCleaning(): void {
     $original = TestImages::phoneJpeg(800, 600, 1);
     $this->drupalGet('node/add/article');
-    $this->choose('files[field_image_0]', [$this->fixture($original, 'small.jpg')]);
+    // The file name is shown as it is, neither escaped twice nor as markup.
+    $this->choose('files[field_image_0]', [$this->fixture($original, "Tom & Jerry's <b>.jpg")]);
     $upload = $this->waitForReceived()[0];
     $this->assertSame(sha1((string) (new MetadataStripper())->strip($original)), $upload['sha1']);
     $this->assertSame([800, 600], [$upload['width'], $upload['height']]);
-    $this->assertStringContainsString('small.jpg: location data removed', $this->statusLines()[0]);
+    $this->assertStringContainsString("Tom & Jerry's <b>.jpg: location data removed", $this->statusLines()[0]);
+    $this->assertSession()->elementNotExists('css', '.client-side-media-status b');
   }
 
   /**
@@ -784,6 +786,14 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       'webp bitstream overrun hiding EXIF' => substr($webp, 0, $vp8 + 4) . pack('V', 0x7FFFFFF0) . substr($webp, $vp8 + 8),
       'png orientation' => $png,
       'webp orientation' => $webp,
+      'png with chunks no one can check' => TestImages::pngWithChunks(TestImages::png(16, 16, TRUE), [
+        TestImages::pngChunk('caBX', TestImages::contentCredentials()),
+        TestImages::pngChunk('exIf', TestImages::exif(1, TRUE)),
+        TestImages::pngChunk('prVt', 'Acme private notes'),
+      ]),
+      'png raw profile' => TestImages::rawProfilePng(16, 16),
+      'webp with content credentials' => TestImages::webpWithChunks($webp, ['C2PA' => TestImages::contentCredentials()]),
+      'jpeg with a jfif thumbnail' => TestImages::jfifThumbnailJpeg(16, 16),
     ];
     $encoded = json_encode(array_map('base64_encode', $cases), JSON_THROW_ON_ERROR);
     $js = $this->runInPage(<<<JS
@@ -794,7 +804,7 @@ final class ProcessingTest extends ClientSideMediaTestBase {
           const b = bytes(cases[name]);
           const info = csm.readInfo(b);
           const clean = csm.stripLossless(b, info.orientation);
-          out[name] = { complete: info.headerComplete, orientation: info.orientation, clean: clean ? base64(clean) : null };
+          out[name] = { complete: info.headerComplete, orientation: info.orientation, found: info.found.slice().sort(), clean: clean ? base64(clean) : null };
         });
         return out;
       })()
@@ -804,6 +814,9 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       $report = $stripper->inspect($bytes);
       $this->assertSame($report->headerComplete, $js[$name]['complete'], $name);
       $this->assertSame($report->orientation, $js[$name]['orientation'], $name);
+      $found = $report->found;
+      sort($found);
+      $this->assertSame($found, $js[$name]['found'], $name);
       $php = $stripper->strip($bytes, $report->orientation);
       $this->assertSame($php === NULL ? NULL : base64_encode($php), $js[$name]['clean'], $name);
     }

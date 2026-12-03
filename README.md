@@ -108,7 +108,7 @@ Client-Side Media*):
 | Maximum dimensions | 2560 × 2560 | Larger images are scaled down to fit. 0 means no limit on that side. This matches WordPress's `big_image_size_threshold`. |
 | Save images as | Keep the original format | Or JPEG, WebP or AVIF. HEIC always becomes JPEG when keeping the original format. |
 | Quality | 82 | For JPEG, WebP and AVIF. The same default as WordPress. |
-| Remove location and other metadata | On | Removes GPS, EXIF, XMP, IPTC, comments, embedded thumbnails and extra images, and turns sideways photos upright. |
+| Remove location and other metadata | On | Removes GPS, EXIF, XMP, IPTC, comments, embedded thumbnails (the JFIF header's own included), extra images, Content Credentials (C2PA) and any other PNG or WebP chunk that is not needed to show the picture, and turns sideways photos upright. |
 | Convert HEIC and HEIF photos | On | Converts in the browser, with Safari's own decoder or, over HTTPS, the operating system's HEVC decoder. The server cannot convert HEIC, so a browser that cannot decode it refuses the photo with a message. |
 | Process images uploaded through CKEditor 5 | On | Images dropped or pasted into a CKEditor 5 text editor get the defaults, within the editor's own maximum dimensions. |
 | Largest image the server turns upright or resizes (under *Server*) | 40 megapixels | For uploads the browser did not process. Larger images, and any that would not fit in what is left of PHP's `memory_limit`, are kept at their size and orientation; their metadata is still removed. 0 turns server decoding off. |
@@ -194,7 +194,7 @@ server produce byte-identical results for this, which the tests check.
 
 | Upload | In the browser | On the server, for unprocessed uploads |
 |---|---|---|
-| JPEG larger than the maximum | Scaled down, re-encoded at the quality setting | Scaled down by the module within the budget, in one pass with any turn |
+| JPEG larger than the maximum | Scaled down, re-encoded at the quality setting | Scaled down by the module within the budget, in one pass with any turn, saved at the image toolkit's own JPEG quality (core's GD setting), not this module's |
 | JPEG tagged as sideways (metadata removal on) | Turned upright, re-encoded | Turned upright within the budget. All eight orientations, mirrored ones with GD's flip; a toolkit that cannot mirror keeps the tag |
 | JPEG, PNG or WebP with metadata | Removed without re-encoding. PNG and WebP keep their orientation as a minimal tag | The same, byte for byte |
 | JPEG, PNG or WebP cut short after the header (a missing end marker, a lost tail) | Cleaned up to the damage, the rest kept as it is | The same, byte for byte |
@@ -204,6 +204,8 @@ server produce byte-identical results for this, which the tests check.
 | AVIF with metadata | Re-encoded as AVIF where the browser can write AVIF | Stored with its metadata |
 | An image with transparency, re-encoded to a format without it (JPEG or AVIF) | Saved in a format with transparency that the field accepts and the browser can write: WebP when AVIF was chosen, otherwise the source's own format, then WebP, then PNG. Drawn over white, never black, only when no such format can be used | Never converted to another format, so never flattened |
 | Animated GIF, PNG or WebP | Never decoded. PNG and WebP lose their metadata without re-encoding | Never decoded or resized, so never flattened or refused. PNG and WebP lose their metadata without re-encoding |
+| Animated AVIF (an image sequence) | Never decoded | Never decoded or resized, so never flattened |
+| An image that would grow past the field's maximum file size when turned or resized (the toolkit saves at core's own JPEG quality) | Re-encoded at the quality setting | Kept at its size and orientation, its metadata removed without decoding, the editor warned |
 | Static GIF larger than the maximum | Saved as PNG if the field accepts PNG | Scaled down within the budget |
 | Over the server budget (40 megapixels, or what `memory_limit` allows) | Processed as usual, up to the browser's own limit | Not decoded: metadata removed without decoding, orientation kept as a tag, the editor warned |
 | Over 100 megapixels (64 for HEIC) | Left for the server | As the row above |
@@ -323,9 +325,14 @@ Server side (PHP):
   `FileImageDimensions`, skips files that earlier validators refused, and
   never adds a violation.
 - `MetadataStripper` walks JPEG segments, PNG chunks and WebP chunks. It
-  drops metadata segments, copies everything else, and bounds-checks every
-  read. A file cut short after its header is cleaned up to the damage; one
-  whose header cannot be walked is refused, and the guard re-encodes it.
+  drops metadata segments and bounds-checks every read. In JPEG it copies
+  every segment that is not metadata; in PNG and WebP it copies only the
+  chunks that make up or describe the picture (PNG's critical chunks and
+  its color, transparency, density and animation chunks; WebP's bitstream,
+  alpha, animation and ICC chunks), since a chunk it does not know, such as
+  Content Credentials, can hold anything. A file cut short after its header
+  is cleaned up to the damage; one whose header cannot be walked is
+  refused, and the guard re-encodes it.
 
 Browser side (`js/`, no build step):
 
@@ -549,6 +556,11 @@ overall deadline, falling back to the original.
       the whole packet, is guaranteed to leave no location behind.
     - Multi-picture extras, which carry GPS of their own, are dropped.
       Comments and IPTC stay.
+    - PNG text chunks holding EXIF or XMP as ImageMagick writes them (a
+      "Raw profile type exif" or "xmp", hex-encoded and often compressed)
+      cannot be edited in place, so they are dropped and count as a
+      location. Content Credentials (C2PA, in JPEG's APP11) and other PNG
+      and WebP chunks the module does not know are dropped too.
   - It works in batches of file IDs (`--batch-size`), and `--limit` stops
     early. Remote stream wrappers are skipped.
 

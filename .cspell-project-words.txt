@@ -4,6 +4,7 @@ alph
 anmf
 auxc
 auxl
+avifenc
 bitdepth
 bitstream
 cdsc
@@ -21,11 +22,13 @@ heis
 heix
 hevx
 hvcc
+iccp
 idat
 iend
 ihdr
 iinf
 iloc
+imagecreatefromavif
 imir
 infe
 ipco
@@ -37,6 +40,9 @@ irot
 ispe
 jfif
 jfxx
+jumb
+jumbf
+jumd
 libavif
 libde
 libheif
@@ -56,11 +62,14 @@ northwind
 nsew
 obus
 pitm
+plte
 psnr
 quantizer
 reencode
 reencoded
 smpte
+stds
 subsampling
+superbox
 uvlc
 xmpmeta

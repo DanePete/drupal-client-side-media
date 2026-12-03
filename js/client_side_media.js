@@ -113,6 +113,22 @@
   }
 
   /**
+   * Shows a translated sentence in an element.
+   *
+   * Drupal.t() returns HTML with each @placeholder escaped, file names
+   * included, which is how Drupal.announce() reads it. Set as text instead,
+   * a photo called "Tom & Jerry.jpg" would show as "Tom &amp; Jerry.jpg".
+   *
+   * @param {HTMLElement} element
+   *   The element.
+   * @param {string} markup
+   *   The output of Drupal.t().
+   */
+  function show(element, markup) {
+    element.innerHTML = markup;
+  }
+
+  /**
    * Shows an error in the field's alert area.
    *
    * @param {object} status
@@ -129,7 +145,7 @@
     status.alert.classList.add('messages', 'messages--error');
     messages.forEach((message) => {
       const p = document.createElement('p');
-      p.textContent = message;
+      show(p, message);
       status.alert.appendChild(p);
     });
   }
@@ -185,7 +201,7 @@
               '@total': files.length,
             })
           : Drupal.t('Preparing @name…', { '@name': file.name });
-      status.progress.textContent = progress;
+      show(status.progress, progress);
       Drupal.announce(progress);
       let result;
       try {
@@ -220,7 +236,7 @@
         const sentence = csm.describe(result);
         if (sentence) {
           const item = document.createElement('li');
-          item.textContent = sentence;
+          show(item, sentence);
           status.list.appendChild(item);
           summary.push(sentence);
         }

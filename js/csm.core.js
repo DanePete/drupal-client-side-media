@@ -33,6 +33,66 @@
   const PNG_METADATA_CHUNKS = ['tEXt', 'zTXt', 'iTXt', 'eXIf', 'tIME'];
 
   /**
+   * Ancillary PNG chunks that say how the picture is shown, which are kept.
+   *
+   * Critical chunks are always kept; any other ancillary chunk is dropped,
+   * as what it holds cannot be checked (Content Credentials in caBX can
+   * carry GPS). Matches MetadataStripper.
+   */
+  const PNG_PICTURE_CHUNKS = [
+    'tRNS',
+    'cHRM',
+    'gAMA',
+    'iCCP',
+    'sBIT',
+    'sRGB',
+    'cICP',
+    'mDCV',
+    'cLLI',
+    'bKGD',
+    'hIST',
+    'pHYs',
+    'sPLT',
+    'acTL',
+    'fcTL',
+    'fdAT',
+  ];
+
+  /**
+   * WebP chunks that make up the picture; any other chunk is dropped.
+   */
+  const WEBP_PICTURE_CHUNKS = [
+    'VP8 ',
+    'VP8L',
+    'VP8X',
+    'ALPH',
+    'ANIM',
+    'ANMF',
+    'ICCP',
+  ];
+
+  /**
+   * EXIF or XMP stored by ImageMagick as a hex "raw profile" in PNG text.
+   */
+  const PNG_RAW_PROFILE = /^Raw profile type (?:exif|app1|xmp)\0/i;
+
+  /**
+   * Whether a PNG chunk is kept: a critical one, or one that shows the picture.
+   *
+   * @param {string} type
+   *   The chunk type.
+   *
+   * @return {boolean}
+   *   TRUE when it is kept.
+   */
+  function isPngPictureChunk(type) {
+    return (
+      type.length === 4 &&
+      ((type.charCodeAt(0) & 0x20) === 0 || PNG_PICTURE_CHUNKS.includes(type))
+    );
+  }
+
+  /**
    * How an XMP location is found; the same rules as MetadataStripper.
    *
    * Keywords first, with a literal alternation, which is linear; each hit is
@@ -88,8 +148,8 @@
    */
   const TAIL_SIGNATURES = {
     jpeg: ['Exif\0\0', 'http://ns.adobe.com/', 'Photoshop 3.0\0'],
-    png: ['eXIf', 'tEXt', 'zTXt', 'iTXt'],
-    webp: ['EXIF', 'XMP '],
+    png: ['eXIf', 'tEXt', 'zTXt', 'iTXt', 'caBX', 'exIf', 'zxIf'],
+    webp: ['EXIF', 'XMP ', 'C2PA'],
   };
 
   /**
@@ -897,6 +957,7 @@
           }
           const payload = b.subarray(pos + 2, pos + segLen);
           let keep = true;
+          let replacement = null;
           if (marker === 0xfe) {
             info.found.push(Found.comment);
             keep = false;
@@ -914,6 +975,18 @@
             keep = false;
             if (marker === 0xe0 && startsWith(payload, 0, 'JFIF\0')) {
               keep = true;
+              // A thumbnail after the 14-byte header goes; the header stays.
+              if (
+                payload.length > 14 ||
+                (payload.length === 14 && (payload[12] || payload[13]))
+              ) {
+                info.found.push(Found.thumbnail);
+                replacement = concat([
+                  Uint8Array.of(0x00, 0x10),
+                  payload.subarray(0, 12),
+                  Uint8Array.of(0, 0),
+                ]);
+              }
             } else if (
               marker === 0xe2 &&
               startsWith(payload, 0, 'ICC_PROFILE\0')
@@ -966,7 +1039,7 @@
             // Rebuilt from the marker, which also drops any fill bytes.
             out.push(
               Uint8Array.of(0xff, marker),
-              b.subarray(pos, pos + segLen),
+              replacement || b.subarray(pos, pos + segLen),
             );
           }
           pos += segLen;
@@ -1017,8 +1090,9 @@
       const chunkLen = u32be(b, pos);
       const type = fourcc(b, pos + 4);
       if (chunkLen > b.length - pos - 12) {
-        // Cut short, or a bogus length: keep the rest unless it is metadata.
-        if (!PNG_METADATA_CHUNKS.includes(type)) {
+        // Cut short, or a bogus length: keep the rest unless it would have
+        // been dropped.
+        if (isPngPictureChunk(type)) {
           info.headerComplete = !holdsMetadata(b, pos, b.length, 'png');
           if (write) {
             out.push(b.subarray(pos));
@@ -1058,7 +1132,21 @@
           }
         } else {
           info.found.push(Found.text);
+          // A raw profile is assumed to hold a location, as MetadataStripper
+          // assumes.
+          if (
+            type !== 'tIME' &&
+            PNG_RAW_PROFILE.test(
+              String.fromCharCode(
+                ...data.subarray(0, Math.min(80, data.length)),
+              ),
+            )
+          ) {
+            info.found.push(Found.location);
+          }
         }
+      } else if (!isPngPictureChunk(type)) {
+        info.found.push(Found.other);
       } else if (write) {
         out.push(b.subarray(pos, pos + 12 + chunkLen));
         if (type === 'IHDR' && addOrientation) {
@@ -1129,9 +1217,9 @@
       const type = fourcc(b, pos);
       const size = pos + 8 <= riffEnd ? u32le(b, pos + 4) : 0;
       if (pos + 8 > riffEnd || size > riffEnd - pos - 8) {
-        // Cut short: keep the rest unless it is metadata.
+        // Cut short: keep the rest unless it would have been dropped.
         info.wellFormed = false;
-        if (type !== 'EXIF' && type !== 'XMP ') {
+        if (WEBP_PICTURE_CHUNKS.includes(type)) {
           info.headerComplete = !holdsMetadata(b, pos, riffEnd, 'webp');
           if (write) {
             push(b.subarray(pos, riffEnd));
@@ -1174,6 +1262,8 @@
         if (xmpHasLocation(data)) {
           info.found.push(Found.location);
         }
+      } else if (!WEBP_PICTURE_CHUNKS.includes(type)) {
+        info.found.push(Found.other);
       } else if (write) {
         if (type === 'VP8X') {
           vp8xAt = bodyLength;

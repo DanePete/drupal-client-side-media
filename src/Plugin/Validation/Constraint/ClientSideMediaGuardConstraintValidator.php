@@ -163,20 +163,32 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
         else {
           $left = $this->transform($uri, $report->orientation, $target);
           if ($left !== NULL) {
+            // The toolkit wrote over the upload: it is written again below,
+            // whichever result is kept.
             $rewritten = TRUE;
             clearstatcache(TRUE, $uri);
             $transformed = (string) file_get_contents($uri);
-            $bytes = MetadataStripper::copyIccProfile($original, $transformed);
+            $result = MetadataStripper::copyIccProfile($original, $transformed);
             if ($constraint->stripMetadata || $report->format !== 'jpeg') {
               // Removes the toolkit's own comment; keeps an orientation the
               // toolkit could not apply as a tag.
-              $bytes = $this->stripper->strip($bytes, $left) ?? $bytes;
+              $result = $this->stripper->strip($result, $left) ?? $result;
             }
             else {
-              $bytes = MetadataStripper::copyJpegMetadata($original, $bytes, $left);
+              $result = MetadataStripper::copyJpegMetadata($original, $result, $left);
             }
-            $geometry_done = TRUE;
-            if ($target !== NULL) {
+            if ($constraint->maxBytes > 0 && strlen($result) > $constraint->maxBytes) {
+              // Core passed the upload at its own size; a larger result
+              // would be stored past the field's limit. The original is
+              // kept, cleaned below like an image over the budget.
+              $this->logger->warning('An uploaded image would have grown past the file size limit when turned upright or resized, so it was kept as it was.');
+              $this->messenger->addWarning($this->t('The image could not be turned upright or resized without going over the maximum file size, so it was kept at its original size.'));
+            }
+            else {
+              $bytes = $result;
+              $geometry_done = TRUE;
+            }
+            if ($geometry_done && $target !== NULL) {
               $this->messenger->addStatus($this->t('The image was resized to fit within the maximum allowed dimensions. Its new size is @width × @height pixels.', [
                 '@width' => $target[0],
                 '@height' => $target[1],

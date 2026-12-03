@@ -61,6 +61,15 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
    */
   public int $minHeight = 0;
 
+  /**
+   * The field's largest file size in bytes; 0 for no limit.
+   *
+   * A turn or resize never makes the file larger than this.
+   * Core checks the size of the upload before this runs, and the toolkit
+   * can write a larger file than it was given.
+   */
+  public int $maxBytes = 0;
+
   #[HasNamedArguments]
   public function __construct(
     mixed $options = NULL,
@@ -70,6 +79,7 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
     ?int $maxHeight = NULL,
     ?int $minWidth = NULL,
     ?int $minHeight = NULL,
+    ?int $maxBytes = NULL,
     ?array $groups = NULL,
     mixed $payload = NULL,
   ) {
@@ -80,6 +90,7 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
     $this->maxHeight = max(0, $maxHeight ?? $this->maxHeight);
     $this->minWidth = max(0, $minWidth ?? $this->minWidth);
     $this->minHeight = max(0, $minHeight ?? $this->minHeight);
+    $this->maxBytes = max(0, $maxBytes ?? $this->maxBytes);
   }
 
 }

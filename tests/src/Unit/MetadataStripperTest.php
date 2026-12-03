@@ -659,6 +659,99 @@ final class MetadataStripperTest extends UnitTestCase {
   }
 
   /**
+   * PNG and WebP chunks that are not needed to show the picture are dropped.
+   *
+   * Content Credentials (C2PA) travel in PNG's caBX and WebP's C2PA chunks
+   * and can carry the camera's GPS position; older ImageMagick wrote EXIF to
+   * a PNG exIf or zxIf chunk; vendors add private chunks of their own. A
+   * chunk this cannot read is never copied. The color, transparency and
+   * density chunks are kept.
+   */
+  public function testUnknownChunksAreDropped(): void {
+    $credentials = TestImages::contentCredentials();
+    $plain = TestImages::png(16, 16, TRUE);
+    $png = TestImages::pngWithChunks($plain, [
+      TestImages::pngChunk('gAMA', pack('N', 45455)),
+      TestImages::pngChunk('bKGD', pack('nnn', 255, 255, 255)),
+      TestImages::pngChunk('caBX', $credentials),
+      TestImages::pngChunk('exIf', TestImages::exif(1, TRUE)),
+      TestImages::pngChunk('zxIf', "\x00" . (string) gzcompress(TestImages::exif(1, TRUE))),
+      TestImages::pngChunk('prVt', 'Acme private notes'),
+    ]);
+    $clean = (string) $this->stripper->strip($png);
+    foreach (['caBX', 'exIf', 'zxIf', 'prVt', 'GPS', 'Acme'] as $gone) {
+      $this->assertStringNotContainsString($gone, $clean, $gone);
+    }
+    $this->assertContains(MetadataReport::OTHER, $this->stripper->inspect($png)->found);
+    $this->assertSame(TestImages::pngWithChunks($plain, [
+      TestImages::pngChunk('gAMA', pack('N', 45455)),
+      TestImages::pngChunk('bKGD', pack('nnn', 255, 255, 255)),
+    ]), $clean, 'Only the unknown chunks were removed.');
+    $this->assertSame([], $this->stripper->inspect($clean)->found);
+    // Location-only cleaning cannot read them either, so it drops them too.
+    $located = (string) $this->stripper->strip($png, 1, TRUE);
+    $this->assertStringNotContainsString('GPS', $located);
+    $this->assertNotFalse(imagecreatefromstring($located));
+
+    $webp = TestImages::webpWithChunks(TestImages::phoneWebp(16, 16), [
+      'C2PA' => $credentials,
+      'prVt' => 'Acme private notes',
+    ]);
+    $this->assertNotFalse(imagecreatefromstring($webp), 'The fixture decodes.');
+    $clean = (string) $this->stripper->strip($webp);
+    foreach (['C2PA', 'prVt', 'GPS', 'Acme'] as $gone) {
+      $this->assertStringNotContainsString($gone, $clean, $gone);
+    }
+    $this->assertSame([], $this->stripper->inspect($clean)->found);
+    $this->assertSame($this->stripper->strip(TestImages::phoneWebp(16, 16)), $clean);
+    $this->assertStringNotContainsString('GPS', (string) $this->stripper->strip($webp, 1, TRUE));
+
+    // In JPEG, Content Credentials sit in APP11. Full removal drops every
+    // APPn segment already; location-only removal keeps the camera's own
+    // segments but not this one, whose location it cannot edit.
+    $jpeg = TestImages::withSegments(TestImages::jpeg(16, 16), [
+      TestImages::exifSegment(TestImages::exif(1, FALSE)),
+      TestImages::segment(0xEB, "JP\x00\x00\x00\x00\x00\x01" . $credentials),
+    ]);
+    $located = (string) $this->stripper->strip($jpeg, 1, TRUE);
+    $this->assertStringNotContainsString('GPS', $located);
+    $this->assertStringContainsString('Acme Cam 1', $located, 'The EXIF block is kept.');
+    $this->assertNotFalse(imagecreatefromstring($located));
+  }
+
+  /**
+   * The thumbnail a JFIF header can carry goes; the header stays.
+   */
+  public function testJfifThumbnailIsDropped(): void {
+    $jpeg = TestImages::jfifThumbnailJpeg(16, 16);
+    $this->assertNotFalse(imagecreatefromstring($jpeg), 'The fixture decodes.');
+    $clean = (string) $this->stripper->strip($jpeg);
+    $this->assertStringNotContainsString('Acme!!', $clean);
+    $this->assertContains(MetadataReport::THUMBNAIL, $this->stripper->inspect($jpeg)->found);
+    $this->assertSame("\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00", substr($clean, 0, 20), 'The header says there is no thumbnail.');
+    $this->assertSame([], $this->stripper->inspect($clean)->found);
+    $this->assertNotFalse(imagecreatefromstring($clean));
+  }
+
+  /**
+   * EXIF stored as an ImageMagick raw profile counts as a location.
+   *
+   * It cannot be edited in place, so location-only cleaning drops the chunk;
+   * other text, such as a comment, stays.
+   */
+  public function testRawProfilesAreLocations(): void {
+    foreach ([FALSE, TRUE] as $compressed) {
+      $png = TestImages::rawProfilePng(16, 16, $compressed);
+      $clean = (string) $this->stripper->strip($png, 1, TRUE);
+      $this->assertStringNotContainsString('Raw profile type exif', $clean, $compressed ? 'zTXt' : 'tEXt');
+      $this->assertTrue($this->stripper->inspect($png)->hasLocation(), $compressed ? 'zTXt' : 'tEXt');
+      $this->assertStringContainsString('Acme Studio', $clean);
+      $this->assertFalse($this->stripper->inspect($clean)->hasLocation());
+      $this->assertNotFalse(imagecreatefromstring($clean));
+    }
+  }
+
+  /**
    * A large JPEG is processed in linear time.
    */
   public function testLargeJpegIsFast(): void {
