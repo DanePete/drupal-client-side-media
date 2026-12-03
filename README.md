@@ -198,14 +198,14 @@ server produce byte-identical results for this, which the tests check.
 | JPEG tagged as sideways (metadata removal on) | Turned upright, re-encoded | Turned upright within the budget. All eight orientations, mirrored ones with GD's flip; a toolkit that cannot mirror keeps the tag |
 | JPEG, PNG or WebP with metadata | Removed without re-encoding. PNG and WebP keep their orientation as a minimal tag | The same, byte for byte |
 | JPEG, PNG or WebP cut short after the header (a missing end marker, a lost tail) | Cleaned up to the damage, the rest kept as it is | The same, byte for byte |
-| JPEG, PNG or WebP whose header cannot be walked | Re-encoded, which writes no metadata | Re-encoded within the budget. Otherwise stored as uploaded, with a warning to the editor, a log entry and a count on the status report |
+| JPEG, PNG or WebP whose header cannot be walked | Re-encoded, which writes no metadata | Re-encoded within the budget, even when that makes it larger than the field's maximum file size: removing the location comes first. Otherwise stored as uploaded, with a warning to the editor, a log entry and a count on the status report |
 | A field that keeps metadata, resized | Re-encoded; JPEG to JPEG keeps EXIF, XMP and IPTC with the orientation reset | The same for JPEG; PNG and WebP lose it, as with core's resize |
-| HEIC or HEIF | Decoded where the browser can (Safari's own decoder; Chrome or Edge over HTTPS with the system's HEVC decoder) and saved as JPEG, WebP or AVIF. Elsewhere refused with a message, unless the field accepts HEIC, which then gets the original | No fallback: GD cannot read HEIC, so image fields refuse it. A file field that accepts HEIC stores it as uploaded, with its metadata |
-| AVIF with metadata | Re-encoded as AVIF where the browser can write AVIF | Stored with its metadata |
+| HEIC or HEIF | Decoded where the browser can (Safari's own decoder; Chrome or Edge over HTTPS with the system's HEVC decoder) and saved as JPEG, WebP or AVIF. Elsewhere refused with a message, unless the field accepts HEIC, which then gets the original | No fallback: GD cannot read HEIC, so image fields refuse it. A file field that accepts HEIC (or `.jpg`, for a HEIC photo renamed `.jpg`) stores it as uploaded, with its metadata, and the editor is warned |
+| AVIF with metadata | Re-encoded as AVIF where the browser can write AVIF | Stored with its metadata, and the editor is warned |
 | An image with transparency, re-encoded to a format without it (JPEG or AVIF) | Saved in a format with transparency that the field accepts and the browser can write: WebP when AVIF was chosen, otherwise the source's own format, then WebP, then PNG. Drawn over white, never black, only when no such format can be used | Never converted to another format, so never flattened |
 | Animated GIF, PNG or WebP | Never decoded. PNG and WebP lose their metadata without re-encoding | Never decoded or resized, so never flattened or refused. PNG and WebP lose their metadata without re-encoding |
 | Animated AVIF (an image sequence) | Never decoded | Never decoded or resized, so never flattened |
-| An image that would grow past the field's maximum file size when turned or resized (the toolkit saves at core's own JPEG quality) | Re-encoded at the quality setting | Kept at its size and orientation, its metadata removed without decoding, the editor warned |
+| An image that would grow past the field's maximum file size when turned or resized; the toolkit saves at core's own JPEG quality | Kept at its size and orientation, its metadata removed without decoding, as on the server | Kept at its size and orientation, its metadata removed without decoding, the editor warned. The same within the user's disk quota, where custom code sets one |
 | Static GIF larger than the maximum | Saved as PNG if the field accepts PNG | Scaled down within the budget |
 | Over the server budget (40 megapixels, or what `memory_limit` allows) | Processed as usual, up to the browser's own limit | Not decoded: metadata removed without decoding, orientation kept as a tag, the editor warned |
 | Over 100 megapixels (64 for HEIC) | Left for the server | As the row above |
@@ -280,9 +280,22 @@ browser's name, so a browser that gains one starts using it with no update.
   cover reading the container and the refusal, not a real decode.
 - **HEIC, AVIF and GIF metadata is not removed on the server.** The server
   cleans JPEG, PNG and WebP. A HEIC stored on a file field that accepts it,
-  an AVIF sent through an API, or a GIF with a comment keeps its metadata.
-  In the browser, HEIC is converted and AVIF re-encoded, which removes it.
-  The upload help names the formats it covers.
+  an AVIF sent through an API, or a GIF with a comment keeps its metadata;
+  for HEIC and AVIF with EXIF or XMP, the editor is warned and the log says
+  so. In the browser, HEIC is converted and AVIF re-encoded, which removes
+  it. The upload help names the formats it covers.
+- **Other files keep their metadata.** TIFF and camera raw files (DNG and
+  the like), SVG (which can embed a JPEG, EXIF included), PDF and video are
+  stored as uploaded on a file field that accepts them.
+- **Only uploads through the paths above are processed.** Files saved by
+  code are not: `FileRepository::writeData()`, `file_save_upload()` behind a
+  plain `#type => 'file'` element (core's theme logo and favicon uploads
+  among them), migrations, and contrib uploaders that build their own
+  `managed_file` element without calling `ManagedFileIntegration::apply()`.
+  Nor is an image field's default image, uploaded on the field's settings
+  form. Run `drush client-side-media:audit` to find and clean such files
+  afterwards; it covers stored JPEG, PNG and WebP files whatever path they
+  came by.
 - **Kept metadata survives only JPEG to JPEG.** With metadata kept, a format
   change (HEIC to JPEG, JPEG to WebP, anything to AVIF) loses date taken and
   copyright. The field setting says so.
@@ -556,11 +569,20 @@ overall deadline, falling back to the original.
       the whole packet, is guaranteed to leave no location behind.
     - Multi-picture extras, which carry GPS of their own, are dropped.
       Comments and IPTC stay.
+    - Coordinates are looked for wherever readers find them, not only in
+      the EXIF block and the XMP packet: Photoshop's image resources in
+      JPEG's APP13 (which hold EXIF and XMP besides IPTC), XMP behind an
+      older or vendor header in any other APPn segment, Content Credentials,
+      XMP in a PNG tEXt or zTXt chunk, and EXIF whose first directory runs
+      past its end (which counts as a location, since readers still take
+      what they can from it). Such a block that records a location cannot be
+      edited in place, so it is dropped whole, with any IPTC in the same
+      APP13.
     - PNG text chunks holding EXIF or XMP as ImageMagick writes them (a
-      "Raw profile type exif" or "xmp", hex-encoded and often compressed)
-      cannot be edited in place, so they are dropped and count as a
-      location. Content Credentials (C2PA, in JPEG's APP11) and other PNG
-      and WebP chunks the module does not know are dropped too.
+      "Raw profile type exif", "xmp" or Photoshop's "8bim", hex-encoded and
+      often compressed) cannot be edited in place, so they are dropped and
+      count as a location. Content Credentials (C2PA, in JPEG's APP11) and
+      other PNG and WebP chunks the module does not know are dropped too.
   - It works in batches of file IDs (`--batch-size`), and `--limit` stops
     early. Remote stream wrappers are skipped.
 

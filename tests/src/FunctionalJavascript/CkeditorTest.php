@@ -92,7 +92,9 @@ final class CkeditorTest extends ClientSideMediaTestBase {
     $this->assertSame(1, $stored['orientation']);
     [$r, , $b] = $this->pixel($stored['bytes'], 20, 20);
     $this->assertGreaterThan($r + 80, $b, 'The stored bottom-left quadrant, blue, is at the top left.');
-    $this->assertStringContainsString('pasted.jpg: resized from 2000 × 3000 to 1000 × 1500 pixels', $this->getSession()->getPage()->find('css', '#drupal-live-announce')?->getText() ?? '');
+    // Drupal.announce() writes to the live region after a short debounce,
+    // so the sentence is waited for rather than read at once.
+    $this->assertJsCondition("(document.getElementById('drupal-live-announce') || {}).textContent?.includes('pasted.jpg: resized from 2000 × 3000 to 1000 × 1500 pixels')", 10000);
   }
 
   /**

@@ -994,4 +994,125 @@ final class TestImages {
     return self::pngWithChunks(self::png($width, $height), $chunks);
   }
 
+  /**
+   * Images that carry a location where location-only cleaning must look.
+   *
+   * Each is a real way of storing coordinates that metadata readers report,
+   * outside the EXIF APP1 block and standard XMP packets:
+   * - Photoshop's image resources (APP13) hold EXIF (0x0422) and XMP
+   *   (0x0424) besides IPTC;
+   * - an EXIF block whose first directory runs past its end is still read
+   *   as far as it goes;
+   * - XMP behind an older APP1 header;
+   * - XMP in a PNG tEXt or zTXt chunk, and a Photoshop "8bim" raw profile.
+   * Every one also carries a made-up IPTC byline or PNG comment, which
+   * location-only cleaning keeps unless it sits in the same block.
+   *
+   * @return array<string, string>
+   *   File bytes keyed by a description.
+   */
+  public static function locationCarriers(): array {
+    $jpeg = self::jpeg(16, 12);
+    $png = self::png(8, 8);
+    $resource = static fn(int $id, string $data): string => '8BIM' . pack('n', $id) . "\x00\x00" . pack('N', strlen($data)) . $data . (strlen($data) % 2 ? "\x00" : '');
+    $iptc = "\x1C\x02\x50" . pack('n', 14) . 'Acme Newsroom.';
+    $exif = self::exif(1, TRUE);
+    // The first directory says it has 20 entries; only 3 fit.
+    $cut = substr_replace($exif, pack('n', 20), 8, 2);
+    $irb = "\n8bim\n" . sprintf('%8d', 0) . "\n" . bin2hex("Photoshop 3.0\x00" . $resource(0x0424, self::xmp())) . "\n";
+    $comment = self::pngChunk('tEXt', "Comment\x00Acme Studio");
+    // A WebP in the extended format with the EXIF flag set and no chunks.
+    $bitstream = substr(self::webp(16, 16), 12);
+    $webp = 'RIFF' . pack('V', 4 + 18 + strlen($bitstream)) . 'WEBP' . "VP8X" . pack('V', 10) . "\x08\x00\x00\x00\x0F\x00\x00\x0F\x00\x00" . $bitstream;
+    $app13 = static fn(string ...$resources): string => self::segment(0xED, "Photoshop 3.0\x00" . implode('', $resources));
+    return [
+      'xmp in photoshop resources' => self::withSegments($jpeg, [
+        $app13($resource(0x0404, $iptc), $resource(0x0424, self::xmp())),
+      ]),
+      'exif in photoshop resources' => self::withSegments($jpeg, [
+        $app13($resource(0x0404, $iptc), $resource(0x0422, $exif)),
+      ]),
+      'exif with an unreadable directory' => self::withSegments($jpeg, [self::exifSegment($cut), self::iptcSegment()]),
+      'xmp under an older header' => self::withSegments($jpeg, [
+        self::segment(0xE1, "XMP\x00://ns.adobe.com/xap/1.0/\x00" . self::xmp()),
+        self::iptcSegment(),
+      ]),
+      'png xmp in text' => self::pngWithChunks($png, [
+        $comment,
+        self::pngChunk('tEXt', "XML:com.adobe.xmp\x00" . self::xmp()),
+      ]),
+      'png xmp in compressed text' => self::pngWithChunks($png, [
+        $comment,
+        self::pngChunk('zTXt', "XML:com.adobe.xmp\x00\x00" . gzcompress(self::xmp())),
+      ]),
+      'png photoshop raw profile' => self::pngWithChunks($png, [
+        $comment,
+        self::pngChunk('tEXt', "Raw profile type 8bim\x00" . $irb),
+      ]),
+      'png exif with an unreadable directory' => self::pngWithChunks($png, [$comment, self::pngChunk('eXIf', $cut)]),
+      'webp exif with an unreadable directory' => self::webpWithChunks($webp, ['EXIF' => $cut]),
+    ];
+  }
+
+  /**
+   * A HEIC container as phones write it: a picture item, EXIF and XMP.
+   *
+   * The picture item holds no real HEVC data, which the server never
+   * decodes anyway; the EXIF item (with GPS) and the XMP item are what
+   * matter. Box layout per ISO/IEC 23008-12: ftyp, then meta with hdlr,
+   * pitm, iinf (infe version 2 entries) and iloc, then mdat.
+   *
+   * @param string $brand
+   *   The major brand: 'heic', or 'avif' for an AVIF of the same shape.
+   */
+  public static function heifWithMetadata(string $brand = 'heic'): string {
+    $box = static fn(string $type, string $body): string => pack('N', strlen($body) + 8) . $type . $body;
+    $full = static fn(string $type, int $version, string $body): string => $box($type, chr($version) . "\x00\x00\x00" . $body);
+    $picture = str_repeat("\x00", 16);
+    // An EXIF item starts with the offset of the TIFF header after it.
+    $exif = pack('N', 6) . "Exif\x00\x00" . self::exif(1, TRUE);
+    $xmp = self::xmp(TRUE);
+    $codec = $brand === 'avif' ? 'av01' : 'hvc1';
+    $iinf = $full('iinf', 0, pack('n', 3)
+      . $full('infe', 2, pack('nn', 1, 0) . $codec . "\x00")
+      . $full('infe', 2, pack('nn', 2, 0) . 'Exif' . "\x00")
+      . $full('infe', 2, pack('nn', 3, 0) . "mime\x00application/rdf+xml\x00"));
+    $ftyp = $box('ftyp', $brand . pack('N', 0) . 'mif1' . $brand);
+    $meta = static function (int $data_at) use ($full, $iinf, $picture, $exif, $xmp): string {
+      $entries = '';
+      $offset = $data_at;
+      foreach ([1 => $picture, 2 => $exif, 3 => $xmp] as $id => $data) {
+        $entries .= pack('nnnnNN', $id, 0, 0, 1, $offset, strlen($data));
+        $offset += strlen($data);
+      }
+      return $full('meta', 0,
+        $full('hdlr', 0, pack('N', 0) . 'pict' . str_repeat("\x00", 13))
+        . $full('pitm', 0, pack('n', 1))
+        . $iinf
+        . $full('iloc', 1, "\x44\x00" . pack('n', 3) . $entries));
+    };
+    $data_at = strlen($ftyp) + strlen($meta(0)) + 8;
+    return $ftyp . $meta($data_at) . $box('mdat', $picture . $exif . $xmp);
+  }
+
+  /**
+   * A small, heavily compressed sideways JPEG that grows when re-encoded.
+   *
+   * Random pixels at quality 5, tagged "rotate 90 degrees" with GPS: turned
+   * upright at any usual quality, it comes out several times larger.
+   */
+  public static function noisySidewaysJpeg(): string {
+    $image = imagecreatetruecolor(400, 300);
+    assert($image instanceof \GdImage);
+    mt_srand(7);
+    for ($y = 0; $y < 300; $y++) {
+      for ($x = 0; $x < 400; $x++) {
+        imagesetpixel($image, $x, $y, mt_rand(0, 0xFFFFFF));
+      }
+    }
+    ob_start();
+    imagejpeg($image, NULL, 5);
+    return self::withSegments((string) ob_get_clean(), [self::exifSegment(self::exif(6, TRUE))]);
+  }
+
 }

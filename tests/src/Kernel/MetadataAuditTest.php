@@ -325,4 +325,33 @@ final class MetadataAuditTest extends KernelTestBase {
     $this->assertSame(2, $audit->run(['limit' => 2])['counts']['scanned']);
   }
 
+  /**
+   * Location-only finds coordinates outside EXIF's GPS and standard XMP.
+   *
+   * Photoshop's resources in a JPEG and XMP in a PNG text chunk used to count
+   * as having no location, so --location-only skipped the files and they
+   * kept their coordinates.
+   */
+  public function testLocationOnlyFindsEveryCarrier(): void {
+    $carriers = TestImages::locationCarriers();
+    $this->store('resources.jpg', $carriers['xmp in photoshop resources']);
+    $this->store('text.png', $carriers['png xmp in text'], 'image/png');
+    EntityTest::create([
+      'name' => 'Carriers',
+      'field_photo' => [$this->files['resources.jpg']->id(), $this->files['text.png']->id()],
+    ])->save();
+
+    $result = $this->container->get(MetadataAudit::class)->run(['write' => TRUE, 'location_only' => TRUE]);
+    $actions = $this->actions($result);
+    $this->assertSame('cleaned', $actions['resources.jpg']);
+    $this->assertSame('cleaned', $actions['text.png']);
+    foreach (['resources.jpg', 'text.png'] as $name) {
+      $bytes = $this->bytes($name);
+      $this->assertFalse((new MetadataStripper())->inspect($bytes)->hasLocation(), $name);
+      $this->assertStringNotContainsString('GPSLatitude', $bytes, $name);
+    }
+    $this->assertStringContainsString('Acme Studio', $this->bytes('text.png'), 'The PNG comment is kept.');
+    $this->assertStringContainsString('Northwind Photo Desk', $this->bytes('text.png'), 'The XMP creator is kept.');
+  }
+
 }

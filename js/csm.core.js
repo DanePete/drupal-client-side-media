@@ -72,9 +72,10 @@
   ];
 
   /**
-   * EXIF or XMP stored by ImageMagick as a hex "raw profile" in PNG text.
+   * EXIF, XMP or Photoshop resources stored by ImageMagick as a hex "raw
+   * profile" in PNG text.
    */
-  const PNG_RAW_PROFILE = /^Raw profile type (?:exif|app1|xmp)\0/i;
+  const PNG_RAW_PROFILE = /^Raw profile type (?:exif|app1|xmp|8bim)\0/i;
 
   /**
    * Whether a PNG chunk is kept: a critical one, or one that shows the picture.
@@ -626,8 +627,14 @@
       le: false,
       onlyOrientation: false,
     };
-    if (t.length < 8) {
+    // EXIF that cannot be read counts as a location: readers still take
+    // what they can from a directory that runs past the end.
+    const unreadable = () => {
+      found.push(Found.location);
       return result;
+    };
+    if (t.length < 8) {
+      return unreadable();
     }
     let le;
     if (t[0] === 0x49 && t[1] === 0x49) {
@@ -635,21 +642,21 @@
     } else if (t[0] === 0x4d && t[1] === 0x4d) {
       le = false;
     } else {
-      return result;
+      return unreadable();
     }
     result.le = le;
     const r16 = (at) => (le ? u16le(t, at) : u16be(t, at));
     const r32 = (at) => (le ? u32le(t, at) : u32be(t, at));
     if (r16(2) !== 42) {
-      return result;
+      return unreadable();
     }
     const ifd = r32(4);
     if (ifd < 8 || ifd + 2 > t.length) {
-      return result;
+      return unreadable();
     }
     const count = Math.min(r16(ifd), MAX_IFD_ENTRIES);
     if (ifd + 2 + count * 12 > t.length) {
-      return result;
+      return unreadable();
     }
     for (let i = 0; i < count; i++) {
       const entry = ifd + 2 + i * 12;
@@ -687,6 +694,87 @@
     return result;
   }
   csm.readTiff = readTiff;
+
+  /**
+   * Whether a block of a kind this does not read records a location.
+   *
+   * Searched as an XMP packet is, as MetadataStripper::blockHasLocation()
+   * does; a block over the scan limit is not searched.
+   *
+   * @param {Uint8Array} b
+   *   The block.
+   *
+   * @return {boolean}
+   *   TRUE when it names a location or holds a coordinate.
+   */
+  function blockHasLocation(b) {
+    return b.length <= XMP_SCAN_LIMIT && xmpHasLocation(b);
+  }
+
+  /**
+   * Whether Photoshop image resources (JPEG's APP13) record a location.
+   *
+   * The same walk as MetadataStripper::resourcesHaveLocation(): EXIF
+   * (0x0422, 0x0423) is read for GPS, XMP (0x0424) as everywhere else, and
+   * resources that cannot be walked to their end count as a location when
+   * they name either, or when the walk cannot even start.
+   *
+   * @param {Uint8Array} p
+   *   The APP13 payload.
+   *
+   * @return {boolean}
+   *   TRUE when they do.
+   */
+  function resourcesHaveLocation(p) {
+    const header = 'Photoshop 3.0\0';
+    if (!startsWith(p, 0, header)) {
+      return false;
+    }
+    let pos = header.length;
+    while (pos + 12 <= p.length && startsWith(p, pos, '8BIM')) {
+      const id = u16be(p, pos + 4);
+      // A Pascal string name, padded to an even length with its length byte.
+      const sizeAt = pos + 6 + ((p[pos + 6] + 2) & ~1);
+      const size = u32be(p, sizeAt);
+      const dataAt = sizeAt + 4;
+      if (dataAt > p.length || size > p.length - dataAt) {
+        break;
+      }
+      const data = p.subarray(dataAt, dataAt + size);
+      if (id === 0x0422 || id === 0x0423) {
+        const exif = [];
+        readTiff(
+          startsWith(data, 0, 'Exif\0\0') ? data.subarray(6) : data,
+          exif,
+        );
+        if (exif.includes(Found.location)) {
+          return true;
+        }
+      } else if (id === 0x0424 && xmpHasLocation(data)) {
+        return true;
+      }
+      pos = dataAt + size + (size & 1);
+    }
+    if (p.subarray(pos).every((byte) => byte === 0)) {
+      return false;
+    }
+    if (pos === header.length) {
+      return true;
+    }
+    const rest = p.subarray(pos);
+    return [0x22, 0x23, 0x24].some((low) => {
+      for (let at = 0; at + 6 <= rest.length; at++) {
+        if (
+          startsWith(rest, at, '8BIM') &&
+          rest[at + 4] === 0x04 &&
+          rest[at + 5] === low
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }
 
   /**
    * Whether bytes that were not walked carry a metadata signature.
@@ -1021,9 +1109,17 @@
               info.found.push(Found.thumbnail);
             } else if (marker === 0xed) {
               info.found.push(Found.iptc);
+              if (resourcesHaveLocation(payload)) {
+                info.found.push(Found.location);
+              }
               info.metadataSegments.push({ marker, payload });
             } else {
+              // Content Credentials, vendor segments, and XMP behind a header
+              // of its own.
               info.found.push(Found.other);
+              if (blockHasLocation(payload)) {
+                info.found.push(Found.location);
+              }
             }
           }
           if (write && keep) {
@@ -1122,12 +1218,18 @@
             info.found.push(Found.exif);
           }
         } else if (
-          type === 'iTXt' &&
+          type !== 'tIME' &&
           startsWith(data, 0, 'XML:com.adobe.xmp\0')
         ) {
           info.found.push(Found.xmp);
           // A compressed packet cannot be read, so it is assumed to hold one.
-          if (data[18] !== 0 || xmpHasLocation(data)) {
+          // In iTXt the byte after the keyword is the compression flag; zTXt
+          // is always compressed.
+          if (
+            type === 'zTXt' ||
+            (type === 'iTXt' && data.length > 18 && data[18] !== 0) ||
+            xmpHasLocation(data)
+          ) {
             info.found.push(Found.location);
           }
         } else {
@@ -1147,6 +1249,9 @@
         }
       } else if (!isPngPictureChunk(type)) {
         info.found.push(Found.other);
+        if (blockHasLocation(data)) {
+          info.found.push(Found.location);
+        }
       } else if (write) {
         out.push(b.subarray(pos, pos + 12 + chunkLen));
         if (type === 'IHDR' && addOrientation) {
@@ -1264,6 +1369,9 @@
         }
       } else if (!WEBP_PICTURE_CHUNKS.includes(type)) {
         info.found.push(Found.other);
+        if (blockHasLocation(data)) {
+          info.found.push(Found.location);
+        }
       } else if (write) {
         if (type === 'VP8X') {
           vp8xAt = bodyLength;

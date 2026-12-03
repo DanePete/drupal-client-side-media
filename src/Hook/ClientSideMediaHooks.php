@@ -9,6 +9,8 @@ use Drupal\client_side_media\Form\FieldSettingsElement;
 use Drupal\client_side_media\OutputFormat;
 use Drupal\client_side_media\Plugin\Validation\Constraint\ClientSideMediaGuardConstraintValidator;
 use Drupal\client_side_media\SettingsResolver;
+use Drupal\Component\Utility\Bytes;
+use Drupal\Component\Utility\Environment;
 use Drupal\Core\Datetime\DateFormatterInterface;
 use Drupal\Core\Entity\EntityFormInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -220,6 +222,9 @@ final class ClientSideMediaHooks {
             default => [strtolower((string) $type)],
           });
         }
+        // The size limit core's upload controller applies.
+        $upload = $editor->getImageUploadSettings();
+        $client['maxBytes'] = (int) (!empty($upload['max_size']) ? Bytes::toNumber((string) $upload['max_size']) : Environment::getUploadMaxSize());
         $settings['editor']['formats'][$format_id]['clientSideMedia'] = $client;
       }
     }

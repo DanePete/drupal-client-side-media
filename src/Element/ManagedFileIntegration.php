@@ -50,6 +50,8 @@ final class ManagedFileIntegration {
     if ($client['extensions'] === [] && !empty($validators['FileExtension']['extensions'])) {
       $client['extensions'] = preg_split('/[\s,]+/', strtolower((string) $validators['FileExtension']['extensions']), -1, PREG_SPLIT_NO_EMPTY);
     }
+    // The browser never sends a re-encoded file larger than core accepts.
+    $client['maxBytes'] = (int) ($validators['FileSizeLimit']['fileLimit'] ?? 0);
     $element[self::PROPERTY] = $client;
     $element['#upload_validators'] = self::validators($validators, $settings);
     // The browser settings and the upload help change with the settings.
@@ -89,9 +91,10 @@ final class ManagedFileIntegration {
       'maxHeight' => $settings->maxHeight,
       'minWidth' => $settings->minWidth,
       'minHeight' => $settings->minHeight,
-      // Core's size check runs first, on the upload as it came; the guard
-      // keeps its own result within the same limit.
+      // Core's size and quota checks run first, on the upload as it came;
+      // the guard keeps its own result within the same limits.
       'maxBytes' => (int) ($validators['FileSizeLimit']['fileLimit'] ?? 0),
+      'userLimit' => (int) ($validators['FileSizeLimit']['userLimit'] ?? 0),
     ];
     $ordered = [];
     foreach ($validators as $name => $options) {

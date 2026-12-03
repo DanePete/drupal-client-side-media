@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\Tests\client_side_media\Kernel;
 
 use Drupal\client_side_media\Element\ManagedFileIntegration;
+use Drupal\client_side_media\Metadata\MetadataReport;
 use Drupal\client_side_media\Metadata\MetadataStripper;
 use Drupal\client_side_media\OutputFormat;
 use Drupal\client_side_media\Plugin\Validation\Constraint\ClientSideMediaGuardConstraint;
@@ -307,17 +308,7 @@ final class GuardValidatorTest extends KernelTestBase {
    * orientation instead, still without its metadata.
    */
   public function testTurningStaysWithinFileSizeLimit(): void {
-    $image = imagecreatetruecolor(400, 300);
-    $this->assertInstanceOf(\GdImage::class, $image);
-    mt_srand(7);
-    for ($y = 0; $y < 300; $y++) {
-      for ($x = 0; $x < 400; $x++) {
-        imagesetpixel($image, $x, $y, mt_rand(0, 0xFFFFFF));
-      }
-    }
-    ob_start();
-    imagejpeg($image, NULL, 5);
-    $jpeg = TestImages::withSegments((string) ob_get_clean(), [TestImages::exifSegment(TestImages::exif(6, TRUE))]);
+    $jpeg = TestImages::noisySidewaysJpeg();
     $limit = strlen($jpeg) + 100;
 
     $element = [
@@ -344,6 +335,36 @@ final class GuardValidatorTest extends KernelTestBase {
     $file = $this->file($jpeg, 'roomy.jpg');
     $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
     $this->assertSame([300, 400], array_slice((array) getimagesize((string) $file->getFileUri()), 0, 2));
+  }
+
+  /**
+   * Turning or scaling never takes an upload past the user's disk quota.
+   *
+   * Core checks the quota (FileSizeLimit's userLimit) on the upload as it
+   * came, as it does the file limit; a larger result would be stored past
+   * it. The guard keeps the original size and orientation instead.
+   */
+  public function testTurningStaysWithinUserQuota(): void {
+    $used = str_repeat('x', 5000);
+    file_put_contents('public://earlier.txt', $used);
+    File::create(['uri' => 'public://earlier.txt', 'uid' => 0, 'status' => 1, 'filesize' => strlen($used)])->save();
+    $jpeg = TestImages::noisySidewaysJpeg();
+    $quota = strlen($used) + strlen($jpeg) + 100;
+
+    $element = [
+      '#upload_validators' => [
+        'FileSizeLimit' => ['fileLimit' => 10 * 1024 * 1024, 'userLimit' => $quota],
+        'FileIsImage' => [],
+      ],
+    ];
+    ManagedFileIntegration::apply($element, new ProcessingSettings(0, 0, OutputFormat::Original, 82, TRUE, TRUE));
+    $file = $this->file($jpeg, 'quota.jpg');
+    $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
+    $bytes = (string) file_get_contents((string) $file->getFileUri());
+    $this->assertLessThanOrEqual($quota - strlen($used), strlen($bytes), 'The stored file fits in what is left of the quota.');
+    $this->assertSame(6, (new MetadataStripper())->inspect($bytes)->orientation, 'The orientation is kept as a tag.');
+    $this->assertSame([], (new MetadataStripper())->inspect($bytes)->found, 'The metadata is still removed.');
+    $this->assertCount(1, $this->messages('warning'));
   }
 
   /**
@@ -427,6 +448,29 @@ final class GuardValidatorTest extends KernelTestBase {
   }
 
   /**
+   * A damaged photo is cleaned even when that takes it past the size limit.
+   *
+   * Its metadata cannot be found without decoding, so the only way to remove
+   * the location is the toolkit's re-encode, which can come out larger. The
+   * location comes first: the alternative stores it.
+   */
+  public function testDamagedOverLimitIsStillCleaned(): void {
+    $noisy = TestImages::noisySidewaysJpeg();
+    // Two stray bytes after the EXIF block: the walk stops there.
+    $damaged = substr($noisy, 0, 2) . TestImages::exifSegment(TestImages::exif(1, TRUE)) . "\x00\x00" . substr($noisy, 2);
+    $this->assertTrue((new MetadataStripper())->inspect($damaged)->needsReencode());
+    $limit = strlen($damaged) + 100;
+    $element = ['#upload_validators' => ['FileSizeLimit' => ['fileLimit' => $limit]]];
+    ManagedFileIntegration::apply($element, new ProcessingSettings(0, 0, OutputFormat::Original, 82, TRUE, TRUE));
+    $file = $this->file($damaged, 'damaged.jpg');
+    $this->assertSame(0, $this->validate($file, $element['#upload_validators']));
+    $bytes = (string) file_get_contents((string) $file->getFileUri());
+    $this->assertGreaterThan($limit, strlen($bytes), 'The re-encode is larger.');
+    $this->assertStringNotContainsString('GPS', $bytes);
+    $this->assertSame([], (new MetadataStripper())->inspect($bytes)->found);
+  }
+
+  /**
    * A file that can be neither walked nor decoded is reported, not hidden.
    */
   public function testUnremovableIsReported(): void {
@@ -453,6 +497,36 @@ final class GuardValidatorTest extends KernelTestBase {
     $this->validate($file, ['ClientSideMediaGuard' => []]);
     $this->assertSame(sha1($hidden), sha1((string) file_get_contents((string) $file->getFileUri())));
     $this->assertSame(2, $this->unremoved());
+  }
+
+  /**
+   * A HEIC or AVIF stored with its metadata is reported, not hidden.
+   *
+   * The server cannot clean either format. A HEIC photo renamed .jpg, as
+   * some transfer tools do, passes a file field's extension check and used
+   * to be stored with its GPS without a word.
+   */
+  public function testHeifWithMetadataIsReported(): void {
+    $validators = ['FileExtension' => ['extensions' => 'jpg avif'], 'ClientSideMediaGuard' => []];
+    $heic = TestImages::heifWithMetadata();
+    $this->assertSame('heif', MetadataStripper::detectFormat($heic));
+    $this->assertContains(MetadataReport::EXIF, (new MetadataStripper())->inspect($heic)->found);
+    $file = $this->file($heic, 'renamed.jpg');
+    $this->assertSame(0, $this->validate($file, $validators));
+    $this->assertSame(sha1($heic), sha1((string) file_get_contents((string) $file->getFileUri())));
+    $this->assertSame(['renamed.jpg is a HEIC image. The server cannot remove location and camera data from HEIC or AVIF images, so it was stored with them.'], $this->messages('warning'));
+    $this->container->get('messenger')->deleteAll();
+
+    $avif = TestImages::heifWithMetadata('avif');
+    $this->assertSame('avif', MetadataStripper::detectFormat($avif));
+    $this->assertSame(0, $this->validate($this->file($avif, 'api.avif'), $validators));
+    $this->assertSame(['api.avif is an AVIF image. The server cannot remove location and camera data from HEIC or AVIF images, so it was stored with them.'], $this->messages('warning'));
+    $this->container->get('messenger')->deleteAll();
+
+    // A field that keeps metadata is not warned.
+    $keep = ['ClientSideMediaGuard' => ['stripMetadata' => FALSE, 'maxWidth' => 100]];
+    $this->assertSame(0, $this->validate($this->file($heic, 'kept.jpg'), $keep));
+    $this->assertSame([], $this->messages('warning'));
   }
 
   /**

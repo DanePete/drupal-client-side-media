@@ -752,6 +752,69 @@ final class MetadataStripperTest extends UnitTestCase {
   }
 
   /**
+   * Location-only cleaning finds coordinates wherever readers find them.
+   *
+   * Each carrier holds the fixtures' coordinates outside the places the
+   * first release looked: the file counted as having no location, so the
+   * audit's --location-only skipped it, and cleaning it kept them. A block
+   * that cannot be edited goes whole; everything else stays.
+   */
+  #[DataProvider('providerLocationCarriers')]
+  public function testLocationOnlyFindsEveryCarrier(string $name): void {
+    $bytes = TestImages::locationCarriers()[$name];
+    $this->assertNotFalse(imagecreatefromstring($bytes), 'The fixture decodes.');
+    $this->assertTrue($this->stripper->inspect($bytes)->hasLocation(), 'Counted as a location.');
+
+    $clean = $this->stripper->strip($bytes, 1, TRUE);
+    $this->assertNotNull($clean);
+    $this->assertFalse($this->stripper->inspect($clean)->hasLocation());
+    foreach (['GPSLatitude', bin2hex('GPSLatitude'), pack('N6', 0, 1, 30, 1, 0, 1), "XML:com.adobe.xmp\x00\x00"] as $gone) {
+      $this->assertStringNotContainsString($gone, $clean);
+    }
+    $this->assertNotFalse(imagecreatefromstring($clean), 'The cleaned file decodes.');
+    // What is not in the same block as the coordinates stays.
+    $kept = match (TRUE) {
+      str_starts_with($name, 'png') => 'Acme Studio',
+      str_contains($name, 'photoshop') || str_starts_with($name, 'webp') => NULL,
+      default => 'Acme Newsroom.',
+    };
+    if ($kept !== NULL) {
+      $this->assertStringContainsString($kept, $clean);
+    }
+
+    // Full removal was already complete, and still is.
+    $this->assertSame([], $this->stripper->inspect((string) $this->stripper->strip($bytes))->found);
+  }
+
+  /**
+   * Names of the location carriers.
+   *
+   * @return array<string, array{string}>
+   *   One case per carrier.
+   */
+  public static function providerLocationCarriers(): array {
+    $names = array_keys(TestImages::locationCarriers());
+    return array_combine($names, array_map(static fn(string $name): array => [$name], $names));
+  }
+
+  /**
+   * A GIF whose frames are too far apart to count is never taken as still.
+   *
+   * Browsers skip any number of extension blocks between frames, so this
+   * GIF plays. The walk stops after MAX_GIF_BLOCKS blocks; stopping there
+   * used to report one frame, and the server would then decode it and keep
+   * only that frame.
+   */
+  public function testGifBeyondTheBlockLimitCountsAsAnimated(): void {
+    $gif = TestImages::animatedGif(8, 8);
+    $this->assertTrue($this->stripper->inspect($gif)->animated);
+    $second = (int) strpos($gif, "\x21\xF9\x04", (int) strpos($gif, "\x2C"));
+    // Empty comment extensions: introducer, label, block terminator.
+    $padded = substr($gif, 0, $second) . str_repeat("\x21\xFE\x00", 100001) . substr($gif, $second);
+    $this->assertTrue($this->stripper->inspect($padded)->animated);
+  }
+
+  /**
    * A large JPEG is processed in linear time.
    */
   public function testLargeJpegIsFast(): void {

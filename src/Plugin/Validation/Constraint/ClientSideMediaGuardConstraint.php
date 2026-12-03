@@ -70,6 +70,13 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
    */
   public int $maxBytes = 0;
 
+  /**
+   * The user's disk quota in bytes, as core's FileSizeLimit has it; 0 for none.
+   *
+   * A turn or resize never takes the user's files past it.
+   */
+  public int $userLimit = 0;
+
   #[HasNamedArguments]
   public function __construct(
     mixed $options = NULL,
@@ -80,6 +87,7 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
     ?int $minWidth = NULL,
     ?int $minHeight = NULL,
     ?int $maxBytes = NULL,
+    ?int $userLimit = NULL,
     ?array $groups = NULL,
     mixed $payload = NULL,
   ) {
@@ -91,6 +99,7 @@ class ClientSideMediaGuardConstraint extends SymfonyConstraint {
     $this->minWidth = max(0, $minWidth ?? $this->minWidth);
     $this->minHeight = max(0, $minHeight ?? $this->minHeight);
     $this->maxBytes = max(0, $maxBytes ?? $this->maxBytes);
+    $this->userLimit = max(0, $userLimit ?? $this->userLimit);
   }
 
 }

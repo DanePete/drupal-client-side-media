@@ -807,23 +807,30 @@
       return done();
     }
     const located = info.found.includes(csm.Found.location);
+    // Removes the metadata without re-encoding, keeping the orientation as a
+    // tag; FALSE when there is nothing to remove or it cannot be done.
+    const stripInPlace = () => {
+      const clean = csm.stripLossless(bytes, info.orientation);
+      if (!clean || clean.length >= bytes.length) {
+        return false;
+      }
+      result.file = new File([clean], file.name, {
+        type: file.type || MIME[info.format],
+        lastModified: file.lastModified,
+      });
+      result.changed = true;
+      result.actions = ['strip'];
+      if (located) {
+        result.actions.push('location');
+      }
+      result.after = { ...before, size: clean.length };
+      return true;
+    };
 
     if (plan.action === 'strip') {
       // A PNG or WebP keeps its orientation as a minimal tag; a JPEG that
       // needed turning was planned as a re-encode instead.
-      const clean = csm.stripLossless(bytes, info.orientation);
-      if (clean && clean.length < bytes.length) {
-        result.file = new File([clean], file.name, {
-          type: file.type || MIME[info.format],
-          lastModified: file.lastModified,
-        });
-        result.changed = true;
-        result.actions.push('strip');
-        if (located) {
-          result.actions.push('location');
-        }
-        result.after = { ...before, size: clean.length };
-      } else {
+      if (!stripInPlace()) {
         result.reason = 'nothing-to-do';
       }
       return done();
@@ -896,6 +903,27 @@
       format === 'jpeg'
     ) {
       output = csm.copyJpegMetadata(bytes, output);
+    }
+    if (
+      settings.maxBytes > 0 &&
+      output.length > settings.maxBytes &&
+      file.size <= settings.maxBytes &&
+      ['jpeg', 'png', 'webp', 'gif'].includes(info.format)
+    ) {
+      // Re-encoding made the file larger than the field accepts, as it can
+      // for a heavily compressed photo, and the field accepts the original.
+      // The server keeps such a photo at its size and orientation, with its
+      // metadata removed without decoding, and so does this.
+      const cleaned =
+        settings.stripMetadata &&
+        info.found.length > 0 &&
+        info.headerComplete &&
+        stripInPlace();
+      if (!cleaned) {
+        result.reason = 'too-large-output';
+        result.metadataKept = !!plan.damaged;
+      }
+      return done();
     }
 
     result.file = new File(
@@ -1036,7 +1064,11 @@
           { '@name': name },
         );
       }
-      if (['encode-failed', 'error', 'timeout'].includes(result.reason)) {
+      if (
+        ['encode-failed', 'error', 'timeout', 'too-large-output'].includes(
+          result.reason,
+        )
+      ) {
         return Drupal.t(
           '@name could not be prepared in this browser, so it will be uploaded as it is and handled by the server.',
           { '@name': name },

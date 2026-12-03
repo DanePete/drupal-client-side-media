@@ -123,6 +123,31 @@ final class ProcessingTest extends ClientSideMediaTestBase {
   }
 
   /**
+   * The browser never sends a file larger than the field accepts.
+   *
+   * Turned upright at the quality setting, a small, heavily compressed photo
+   * comes out several times larger. The field accepts the original, so the
+   * browser keeps the original's size and orientation, removing the
+   * metadata without re-encoding: exactly what the server does with it.
+   */
+  public function testStaysWithinFileSizeLimit(): void {
+    $original = TestImages::noisySidewaysJpeg();
+    $limit = strlen($original) + 100;
+    $field = $this->articleField('field_image');
+    assert($field instanceof FieldConfig);
+    $field->setSetting('max_filesize', (string) $limit)->save();
+    $this->drupalGet('node/add/article');
+    $this->choose('files[field_image_0]', [$this->fixture($original, 'grainy.jpg')]);
+    $upload = $this->waitForReceived()[0];
+    $this->assertLessThanOrEqual($limit, $upload['size']);
+    $this->assertSame(sha1((string) (new MetadataStripper())->strip($original, 6)), $upload['sha1'], 'The same bytes the server would store.');
+    $this->assertStringContainsString('grainy.jpg: location data removed', $this->statusLines()[0]);
+    $this->assertSession()->pageTextNotContains('exceeding the maximum file size');
+    $stored = $this->describeFile($this->newestFile());
+    $this->assertSame([[], 6], [$stored['found'], $stored['orientation']]);
+  }
+
+  /**
    * A field set to WebP gets WebP.
    */
   public function testWebpOutput(): void {
@@ -766,7 +791,9 @@ final class ProcessingTest extends ClientSideMediaTestBase {
    *
    * Cut short after the header, a file is cleaned up to the damage and the
    * rest kept; a file whose header cannot be walked is refused by the
-   * lossless cleaner in both, so it is re-encoded instead.
+   * lossless cleaner in both, so it is re-encoded instead. Coordinates in
+   * blocks neither reads (Photoshop resources, Content Credentials, XMP
+   * outside its usual place) are found by both.
    */
   public function testDamagedFilesAgree(): void {
     $this->drupalGet('node/add/article');
@@ -794,7 +821,8 @@ final class ProcessingTest extends ClientSideMediaTestBase {
       'png raw profile' => TestImages::rawProfilePng(16, 16),
       'webp with content credentials' => TestImages::webpWithChunks($webp, ['C2PA' => TestImages::contentCredentials()]),
       'jpeg with a jfif thumbnail' => TestImages::jfifThumbnailJpeg(16, 16),
-    ];
+      'jpeg with content credentials' => TestImages::withSegments(TestImages::jpeg(16, 16), [TestImages::segment(0xEB, "JP\x00\x00\x00\x00\x00\x01" . TestImages::contentCredentials())]),
+    ] + TestImages::locationCarriers();
     $encoded = json_encode(array_map('base64_encode', $cases), JSON_THROW_ON_ERROR);
     $js = $this->runInPage(<<<JS
       (() => {

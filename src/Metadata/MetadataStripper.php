@@ -64,8 +64,23 @@ final class MetadataStripper {
    * How ImageMagick names the EXIF and XMP it stores in PNG text chunks.
    *
    * A hex "raw profile", often compressed, which cannot be edited in place.
+   * Photoshop's image resources ("8bim") can hold EXIF and XMP as well.
    */
-  private const PNG_RAW_PROFILE = '/^Raw profile type (?:exif|app1|xmp)\x00/i';
+  private const PNG_RAW_PROFILE = '/^Raw profile type (?:exif|app1|xmp|8bim)\x00/i';
+
+  /**
+   * The keyword of a PNG text chunk that holds an XMP packet.
+   *
+   * XMP's own specification uses iTXt; readers also take it from tEXt and
+   * zTXt, as some writers put it there.
+   */
+  private const PNG_XMP_KEYWORD = "XML:com.adobe.xmp\x00";
+
+  /**
+   * Photoshop image resources that hold EXIF (0x0422, 0x0423) or XMP (0x0424).
+   */
+  private const IRB_EXIF = [0x0422, 0x0423];
+  private const IRB_XMP = 0x0424;
 
   /**
    * Upper bound on TIFF IFD entries read, far above any real camera.
@@ -74,6 +89,9 @@ final class MetadataStripper {
 
   /**
    * Upper bound on GIF blocks walked to count frames.
+   *
+   * A GIF with more blocks than this before its second frame counts as
+   * animated: it may well be, and an animated GIF must never be decoded.
    */
   private const MAX_GIF_BLOCKS = 100000;
 
@@ -233,9 +251,81 @@ final class MetadataStripper {
       'gif' => $this->inspectGif($bytes),
       // An image sequence ('avis' as the major brand, as browsers read it)
       // plays; the toolkit would keep its first frame only.
-      'avif' => new MetadataReport('avif', animated: substr($bytes, 8, 4) === 'avis'),
+      'avif' => new MetadataReport('avif', found: self::heifMetadata($bytes), animated: substr($bytes, 8, 4) === 'avis'),
+      'heif' => new MetadataReport('heif', found: self::heifMetadata($bytes)),
       default => new MetadataReport(self::detectFormat($bytes)),
     };
+  }
+
+  /**
+   * The metadata items a HEIF or AVIF container declares.
+   *
+   * Only the item list is read (meta, then iinf, then each infe of version 2
+   * or 3): an 'Exif' item, and a 'mime' item of type application/rdf+xml,
+   * which is XMP. Nothing is removed from these formats; this lets the
+   * caller say so. Every box is bounds-checked and the walk is bounded.
+   *
+   * @return list<string>
+   *   MetadataReport::EXIF and MetadataReport::XMP, as found.
+   */
+  private static function heifMetadata(string $b): array {
+    $meta = self::childBox($b, 0, strlen($b), 'meta');
+    // A full box: version and flags come first.
+    $iinf = $meta === NULL ? NULL : self::childBox($b, $meta[0] + 4, $meta[1], 'iinf');
+    if ($iinf === NULL || $iinf[0] >= $iinf[1]) {
+      return [];
+    }
+    $found = [];
+    $pos = $iinf[0] + 4 + (ord($b[$iinf[0]]) === 0 ? 2 : 4);
+    for ($boxes = 0; $boxes < 4096 && $pos + 16 <= $iinf[1]; $boxes++) {
+      $size = self::u32be($b, $pos);
+      if ($size < 8 || $size > $iinf[1] - $pos) {
+        break;
+      }
+      $version = ord($b[$pos + 8]);
+      if (substr($b, $pos + 4, 4) === 'infe' && ($version === 2 || $version === 3)) {
+        $at = $pos + 12 + ($version === 2 ? 4 : 6);
+        $type = substr($b, $at, 4);
+        if ($type === 'Exif') {
+          $found[] = MetadataReport::EXIF;
+        }
+        elseif ($type === 'mime' && str_contains(strtolower(substr($b, $at + 4, $pos + $size - $at - 4)), "application/rdf+xml")) {
+          $found[] = MetadataReport::XMP;
+        }
+      }
+      $pos += $size;
+    }
+    return array_values(array_unique($found));
+  }
+
+  /**
+   * Finds a box among the boxes between two offsets.
+   *
+   * @return array{0: int, 1: int}|null
+   *   Where the box's body starts and ends, or NULL when it is not there.
+   */
+  private static function childBox(string $b, int $from, int $to, string $type): ?array {
+    $pos = $from;
+    for ($boxes = 0; $boxes < 4096 && $pos + 8 <= $to; $boxes++) {
+      $size = self::u32be($b, $pos);
+      $header = 8;
+      if ($size === 1) {
+        // A 64-bit size; only one that fits in the file is followed.
+        $size = self::u32be($b, $pos + 8) === 0 ? self::u32be($b, $pos + 12) : 0;
+        $header = 16;
+      }
+      elseif ($size === 0) {
+        $size = $to - $pos;
+      }
+      if ($size < $header || $size > $to - $pos) {
+        return NULL;
+      }
+      if (substr($b, $pos + 4, 4) === $type) {
+        return [$pos + $header, $pos + $size];
+      }
+      $pos += $size;
+    }
+    return NULL;
   }
 
   /**
@@ -581,7 +671,8 @@ final class MetadataStripper {
         $orientation = $read;
         $exif_seen = TRUE;
       }
-      return $location_only ? "Exif\x00\x00" . self::zeroGps(substr($payload, 6)) : NULL;
+      $kept = $location_only ? self::zeroGps(substr($payload, 6)) : NULL;
+      return $kept === NULL ? NULL : "Exif\x00\x00" . $kept;
     }
     if ($marker === 0xE1 && str_starts_with($payload, 'http://ns.adobe.com/')) {
       $found[] = MetadataReport::XMP;
@@ -598,6 +689,9 @@ final class MetadataStripper {
       // JUMBF, which carries Content Credentials (C2PA): these can record the
       // location and cannot be edited, so they go in every mode.
       $found[] = MetadataReport::OTHER;
+      if (self::blockHasLocation($payload)) {
+        $found[] = MetadataReport::LOCATION;
+      }
       return NULL;
     }
     if ($marker === 0xE2 && str_starts_with($payload, "MPF\x00")) {
@@ -606,12 +700,76 @@ final class MetadataStripper {
       $found[] = MetadataReport::EXTRA_IMAGES;
       return NULL;
     }
-    $found[] = match (TRUE) {
-      $marker === 0xE0 && str_starts_with($payload, "JFXX\x00") => MetadataReport::THUMBNAIL,
-      $marker === 0xED => MetadataReport::IPTC,
-      default => MetadataReport::OTHER,
-    };
-    return $location_only ? $payload : NULL;
+    if ($marker === 0xE0 && str_starts_with($payload, "JFXX\x00")) {
+      $found[] = MetadataReport::THUMBNAIL;
+      return $location_only ? $payload : NULL;
+    }
+    // IPTC sits in Photoshop's image resources, which can also hold EXIF
+    // and XMP; any other segment can hold an XMP packet behind a header of
+    // its own, such as the older "XMP\0://ns.adobe.com/xap/1.0/". Neither is
+    // edited: one that records a location goes whole.
+    $found[] = $marker === 0xED ? MetadataReport::IPTC : MetadataReport::OTHER;
+    $located = $marker === 0xED ? $this->resourcesHaveLocation($payload) : self::blockHasLocation($payload);
+    if ($located) {
+      $found[] = MetadataReport::LOCATION;
+    }
+    return $location_only && !$located ? $payload : NULL;
+  }
+
+  /**
+   * Whether Photoshop image resources (JPEG's APP13) record a location.
+   *
+   * The resources are walked; EXIF is read for GPS and XMP as everywhere
+   * else. Resources that cannot be walked to their end (cut short, or split
+   * across segments) count as a location when they name an EXIF or XMP
+   * resource, or when the walk cannot even start.
+   *
+   * @param string $payload
+   *   The APP13 payload.
+   */
+  private function resourcesHaveLocation(string $payload): bool {
+    $header = "Photoshop 3.0\x00";
+    if (!str_starts_with($payload, $header)) {
+      // Older Photoshop wrote "Adobe_CM" here: no EXIF or XMP.
+      return FALSE;
+    }
+    $len = strlen($payload);
+    $pos = strlen($header);
+    while ($pos + 12 <= $len && substr($payload, $pos, 4) === '8BIM') {
+      $id = self::u16be($payload, $pos + 4);
+      // A Pascal string name, padded to an even length with its length byte.
+      $size_at = $pos + 6 + ((ord($payload[$pos + 6]) + 2) & ~1);
+      $size = self::u32be($payload, $size_at);
+      $data_at = $size_at + 4;
+      if ($data_at > $len || $size > $len - $data_at) {
+        break;
+      }
+      $data = substr($payload, $data_at, $size);
+      if (in_array($id, self::IRB_EXIF, TRUE)) {
+        $exif = [];
+        $orientation = 1;
+        $this->readTiff(str_starts_with($data, "Exif\x00\x00") ? substr($data, 6) : $data, $exif, $orientation);
+        if (in_array(MetadataReport::LOCATION, $exif, TRUE)) {
+          return TRUE;
+        }
+      }
+      elseif ($id === self::IRB_XMP && self::xmpHasLocation($data)) {
+        return TRUE;
+      }
+      $pos = $data_at + $size + ($size & 1);
+    }
+    if (trim(substr($payload, $pos), "\x00") === '') {
+      return FALSE;
+    }
+    if ($pos === strlen($header)) {
+      return TRUE;
+    }
+    foreach ([...self::IRB_EXIF, self::IRB_XMP] as $id) {
+      if (str_contains(substr($payload, $pos), '8BIM' . pack('n', $id))) {
+        return TRUE;
+      }
+    }
+    return FALSE;
   }
 
   /**
@@ -665,11 +823,13 @@ final class MetadataStripper {
           }
           $keep = $location_only ? self::zeroGps($data) : NULL;
         }
-        elseif ($type === 'iTXt' && str_starts_with($data, "XML:com.adobe.xmp\x00")) {
+        elseif ($type !== 'tIME' && str_starts_with($data, self::PNG_XMP_KEYWORD)) {
           $found[] = MetadataReport::XMP;
           // A compressed packet cannot be read here, so it is assumed to hold
-          // a location, and never kept by location-only cleaning.
-          $compressed = ($data[18] ?? "\x00") !== "\x00";
+          // a location, and never kept by location-only cleaning. In iTXt
+          // the byte after the keyword is the compression flag; zTXt is
+          // always compressed.
+          $compressed = $type === 'zTXt' || ($type === 'iTXt' && ($data[18] ?? "\x00") !== "\x00");
           $located = $compressed || self::xmpHasLocation($data);
           if ($located) {
             $found[] = MetadataReport::LOCATION;
@@ -693,6 +853,9 @@ final class MetadataStripper {
       }
       elseif (!self::isPngPictureChunk($type)) {
         $found[] = MetadataReport::OTHER;
+        if (self::blockHasLocation(substr($b, $pos + 8, $chunk_len))) {
+          $found[] = MetadataReport::LOCATION;
+        }
       }
       elseif ($write) {
         $out .= substr($b, $pos, $total);
@@ -775,8 +938,9 @@ final class MetadataStripper {
           $orientation = $read;
           $exif_seen = TRUE;
         }
-        if ($write && $location_only) {
-          $kept = str_starts_with($data, "Exif\x00\x00") ? "Exif\x00\x00" . self::zeroGps($tiff) : self::zeroGps($tiff);
+        $kept = $write && $location_only ? self::zeroGps($tiff) : NULL;
+        if ($kept !== NULL) {
+          $kept = str_starts_with($data, "Exif\x00\x00") ? "Exif\x00\x00" . $kept : $kept;
           $body .= 'EXIF' . pack('V', strlen($kept)) . $kept . (strlen($kept) & 1 ? "\x00" : '');
           $exif_kept = TRUE;
         }
@@ -795,6 +959,9 @@ final class MetadataStripper {
       }
       elseif (!in_array($fourcc, self::WEBP_PICTURE_CHUNKS, TRUE)) {
         $found[] = MetadataReport::OTHER;
+        if (self::blockHasLocation($data)) {
+          $found[] = MetadataReport::LOCATION;
+        }
       }
       elseif ($write) {
         if ($fourcc === 'VP8X') {
@@ -845,7 +1012,13 @@ final class MetadataStripper {
       }
       return $at + 1;
     };
-    for ($blocks = 0; $pos < $len && $blocks < self::MAX_GIF_BLOCKS; $blocks++) {
+    for ($blocks = 0; $pos < $len; $blocks++) {
+      if ($blocks >= self::MAX_GIF_BLOCKS) {
+        // Too many blocks to read on: browsers would play on past them, so
+        // the GIF is treated as animated and never decoded.
+        $frames = max($frames, 2);
+        break;
+      }
       $block = ord($b[$pos]);
       if ($block === 0x3B) {
         $well_formed = TRUE;
@@ -886,11 +1059,14 @@ final class MetadataStripper {
    *   FALSE when the EXIF holds nothing but the orientation tag, as the block
    *   strip() writes does: that alone is not personal data, and counting it
    *   would make cleaned files look uncleaned. TRUE otherwise, including for
-   *   EXIF that cannot be read.
+   *   EXIF that cannot be read, which also counts as a location: readers
+   *   still take what they can from a directory that runs past the end, so
+   *   it may well hold the GPS pointer this cannot see.
    */
   private function readTiff(string $tiff, array &$found, int &$orientation): bool {
     $header = self::tiffHeader($tiff);
     if ($header === NULL) {
+      $found[] = MetadataReport::LOCATION;
       return TRUE;
     }
     [$u16, $u32, $ifd, $count] = $header;
@@ -959,11 +1135,15 @@ final class MetadataStripper {
    * The GPS IFD's entries, and the values they point to, are overwritten
    * with zeros in place, so every other offset stays valid and the rest of
    * the EXIF (camera, date, creator, rights) is untouched.
+   *
+   * @return string|null
+   *   The EXIF, or NULL when its first directory cannot be read, so the GPS
+   *   pointer cannot be found: the block must then go whole.
    */
-  private static function zeroGps(string $tiff): string {
+  private static function zeroGps(string $tiff): ?string {
     $header = self::tiffHeader($tiff);
     if ($header === NULL) {
-      return $tiff;
+      return NULL;
     }
     [$u16, $u32, $ifd, $count] = $header;
     $len = strlen($tiff);
@@ -1130,6 +1310,20 @@ final class MetadataStripper {
       $blanked = $to + 1;
     }
     return strlen($xmp) === $len && !self::xmpHasLocation($xmp) ? $xmp : NULL;
+  }
+
+  /**
+   * Whether a block of a kind this does not read records a location.
+   *
+   * Content Credentials, vendor segments and chunks, and XMP behind a header
+   * of its own are searched as an XMP packet is, which finds the names and
+   * coordinate values XMP and JSON-LD use. A block over XMP_SCAN_LIMIT is
+   * not searched: such blocks are vendor data, and every one is dropped by
+   * full and location-only cleaning alike, so this only decides whether the
+   * file is counted as holding a location.
+   */
+  private static function blockHasLocation(string $block): bool {
+    return strlen($block) <= self::XMP_SCAN_LIMIT && self::xmpHasLocation($block);
   }
 
   /**

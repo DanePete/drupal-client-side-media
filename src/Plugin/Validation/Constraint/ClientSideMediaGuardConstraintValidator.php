@@ -10,9 +10,11 @@ use Drupal\client_side_media\SettingsResolver;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Utility\Bytes;
 use Drupal\Core\DependencyInjection\ContainerInjectionInterface;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Image\ImageFactory;
 use Drupal\Core\Image\ImageInterface;
 use Drupal\Core\Messenger\MessengerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\State\StateInterface;
 use Drupal\Core\StringTranslation\StringTranslationTrait;
 use Drupal\file\Plugin\Validation\Constraint\BaseFileConstraintValidator;
@@ -76,6 +78,8 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
     protected MessengerInterface $messenger,
     protected StateInterface $state,
     protected TimeInterface $time,
+    protected AccountInterface $currentUser,
+    protected EntityTypeManagerInterface $entityTypeManager,
   ) {}
 
   /**
@@ -90,6 +94,8 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
       $container->get('messenger'),
       $container->get('state'),
       $container->get('datetime.time'),
+      $container->get('current_user'),
+      $container->get('entity_type.manager'),
     );
   }
 
@@ -177,12 +183,14 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
             else {
               $result = MetadataStripper::copyJpegMetadata($original, $result, $left);
             }
-            if ($constraint->maxBytes > 0 && strlen($result) > $constraint->maxBytes) {
+            $max_bytes = $this->maxBytes($constraint);
+            if ($max_bytes !== NULL && strlen($result) > $max_bytes) {
               // Core passed the upload at its own size; a larger result
-              // would be stored past the field's limit. The original is
-              // kept, cleaned below like an image over the budget.
-              $this->logger->warning('An uploaded image would have grown past the file size limit when turned upright or resized, so it was kept as it was.');
-              $this->messenger->addWarning($this->t('The image could not be turned upright or resized without going over the maximum file size, so it was kept at its original size.'));
+              // would be stored past the field's limit or the user's
+              // quota. The original is kept, cleaned below like an image
+              // over the budget.
+              $this->logger->warning('An uploaded image would have grown past the file size limit or the disk quota when turned upright or resized, so it was kept as it was.');
+              $this->messenger->addWarning($this->t('The image could not be turned upright or resized without going over the maximum file size or your disk quota, so it was kept at its original size.'));
             }
             else {
               $bytes = $result;
@@ -206,6 +214,18 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
       elseif ($report->needsReencode()) {
         [$bytes, $rewritten] = $this->reencode($uri, $bytes, $report);
       }
+      elseif (in_array($report->format, ['heif', 'avif'], TRUE) && $report->hasMetadata()) {
+        // Never silently: a file field that accepts HEIC, an AVIF the
+        // browser could not re-encode, or a HEIC photo renamed .jpg (which
+        // passes an extension check) keeps its EXIF and XMP.
+        $this->logger->warning('A @format image was stored with its location and camera data, which the server cannot remove from this format.', [
+          '@format' => $report->format === 'avif' ? 'AVIF' : 'HEIC',
+        ]);
+        $name = ['@name' => (string) $file->getFilename()];
+        $this->messenger->addWarning($report->format === 'avif'
+          ? $this->t('@name is an AVIF image. The server cannot remove location and camera data from HEIC or AVIF images, so it was stored with them.', $name)
+          : $this->t('@name is a HEIC image. The server cannot remove location and camera data from HEIC or AVIF images, so it was stored with them.', $name));
+      }
     }
 
     if ($bytes !== $original || $rewritten) {
@@ -224,6 +244,9 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
    * The toolkit writes a fresh file with no camera metadata at all. When that
    * is impossible (animated, over budget, undecodable), the upload is kept but
    * the editor is warned, the log says so, and the status report counts it.
+   * The fresh file is kept even when it is larger than the field's size
+   * limit, unlike a turn or resize: there is no other way to remove the
+   * location, and keeping the original would store it.
    *
    * @param string $uri
    *   The upload.
@@ -271,6 +294,26 @@ final class ClientSideMediaGuardConstraintValidator extends BaseFileConstraintVa
     ]);
     $this->logger->warning('An upload was stored with its metadata: @message', ['@message' => $message]);
     $this->messenger->addWarning($message);
+  }
+
+  /**
+   * The largest a turned or resized result may be, or NULL for no limit.
+   *
+   * The field's file size limit, and what is left of the user's disk quota,
+   * counted as core's FileSizeLimit counts it: the user's permanent files
+   * plus this one.
+   */
+  private function maxBytes(ClientSideMediaGuardConstraint $constraint): ?int {
+    $limits = [];
+    if ($constraint->maxBytes > 0) {
+      $limits[] = $constraint->maxBytes;
+    }
+    if ($constraint->userLimit > 0) {
+      /** @var \Drupal\file\FileStorageInterface $storage */
+      $storage = $this->entityTypeManager->getStorage('file');
+      $limits[] = $constraint->userLimit - (int) $storage->spaceUsed((int) $this->currentUser->id());
+    }
+    return $limits === [] ? NULL : min($limits);
   }
 
   /**
